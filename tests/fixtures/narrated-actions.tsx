@@ -28,12 +28,6 @@ import "@fontsource-variable/inter/wght.css";
 import "@fontsource-variable/inter/wght-italic.css";
 import "./narrated-actions.css";
 
-const context = new Context();
-const plugins = createPluginManager(context, {
-  bundled: [],
-  builtIn: conversationFeatures,
-});
-const extensions = new ConversationService(context);
 const viewer = keypair(),
   boss = keypair(),
   relay = keypair();
@@ -41,6 +35,46 @@ const viewerName =
   new URLSearchParams(location.search).get("name")?.trim() || "Alex Morgan";
 const bodyContribution =
   new URLSearchParams(location.search).get("presentation") === "plugin";
+const context = new Context();
+const plugins = createPluginManager(context, {
+  bundled: [],
+  builtIn: [
+    ...conversationFeatures,
+    ...(bodyContribution
+      ? [
+          {
+            manifest: {
+              id: "example.narration-preview",
+              name: "Narration body preview",
+              apiVersion: 1 as const,
+            },
+            module: {
+              inject: ["conversation"],
+              apply(ctx: Context) {
+                // Real plugin lifecycle and public body contract; sample identities.
+                ctx.conversation.registerMessage({
+                  id: "narration",
+                  title: "Narration body preview",
+                  matches: (row) =>
+                    row.content.startsWith("/me ") &&
+                    row.content.slice(4).trim().length > 0,
+                  component: ({ message: row }) => (
+                    <em>
+                      {row.authorId === viewer.pubkey
+                        ? viewerName
+                        : "Dana Brooks"}{" "}
+                      {row.content.slice(4).trim()}
+                    </em>
+                  ),
+                });
+              },
+            },
+          },
+        ]
+      : []),
+  ],
+});
+const extensions = new ConversationService(context);
 const channelId = "narrated-actions";
 const now = Math.floor(Date.now() / 1000);
 const action = message(
@@ -121,22 +155,6 @@ const owner = createRelaySession(
   },
   { outboxStorage: { load: () => [], save() {} } },
 );
-// Compare the existing public body-renderer capability with the proposed host
-// row. This contribution uses sample identities, not a new presentation API.
-if (bodyContribution) {
-  extensions.registerMessage({
-    id: "narration-preview",
-    title: "Narration body preview",
-    matches: (row) =>
-      row.content.startsWith("/me ") && row.content.slice(4).trim().length > 0,
-    component: ({ message: row }) => (
-      <em>
-        {row.authorId === viewer.pubkey ? viewerName : "Dana Brooks"}{" "}
-        {row.content.slice(4).trim()}
-      </em>
-    ),
-  });
-}
 Object.assign(window, { messagesFixture: { report } });
 owner.session.channels.ensureList();
 window.addEventListener("pagehide", () => {
