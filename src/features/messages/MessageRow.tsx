@@ -568,6 +568,23 @@ function MessageRowContent({
     !owner.profile.nameIsFallback
       ? `${resolveName(owner.id, owner.profile.name)}’s agent`
       : undefined;
+  const agentMetadata = (
+    <>
+      {agentAuthor && !stackPrevious && (
+        <RemoteAgentHint
+          session={session}
+          viewer={viewer}
+          pubkey={row.authorId}
+        />
+      )}
+      {ownerLabel && (
+        <span className={styles.authorOwner}>
+          {!action && <span aria-hidden="true">· </span>}
+          {ownerLabel}
+        </span>
+      )}
+    </>
+  );
   const presenceId = useId();
   const shown = shownRow ?? row;
   const timeReply =
@@ -1744,6 +1761,9 @@ function MessageRowContent({
                   />
                 </div>
               )}
+              {action && agentAuthor && (
+                <div className={styles.byline}>{agentMetadata}</div>
+              )}
               {/* A selection holding the whole byline copies it as one line,
                 name then time (selection-copy.ts). A grouped row's byline is
                 otherwise screen-reader text that stays out of selections. */}
@@ -1777,19 +1797,7 @@ function MessageRowContent({
                       )}
                     </span>
                   )}
-                  {agentAuthor && !stackPrevious && (
-                    <RemoteAgentHint
-                      session={session}
-                      viewer={viewer}
-                      pubkey={row.authorId}
-                    />
-                  )}
-                  {ownerLabel && (
-                    <span className={styles.authorOwner}>
-                      <span aria-hidden="true">· </span>
-                      {ownerLabel}
-                    </span>
-                  )}
+                  {agentMetadata}
                   {!stackPrevious && (
                     <MessageTimestamp
                       createdAt={row.createdAt}

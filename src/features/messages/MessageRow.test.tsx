@@ -4975,9 +4975,16 @@ it.each([
   // The viewer's own agent omits the owner attribution.
   { case: "viewer's agent", forged: false, viewer: "owner", label: undefined },
   { case: "forged owner", forged: true, viewer: undefined, label: undefined },
+  {
+    case: "narrated public agent",
+    forged: false,
+    viewer: undefined,
+    label: "Logan’s agent",
+    content: "/me waves",
+  },
 ])(
   "names an agent's owner from its signed profile ($case)",
-  async ({ forged, viewer, label }) => {
+  async ({ forged, viewer, label, content }) => {
     const agent = keypair();
     const owner = keypair();
     const signer = forged ? keypair() : owner;
@@ -5021,7 +5028,7 @@ it.each([
       profiles: directory.queries,
     } as unknown as RelaySession;
     const view = renderMessage({
-      row: { ...row, authorId: agent.pubkey },
+      row: { ...row, authorId: agent.pubkey, content: content ?? row.content },
       profile: quinn,
       // Timelines pass row-selected profiles, which never include the owner.
       participantProfiles: new Map([[agent.pubkey, quinn]]),
@@ -5042,9 +5049,7 @@ it.each([
         expect.objectContaining({ priority: "background" }),
       ];
       if (label) {
-        await waitFor(() =>
-          expect(view.container).toHaveTextContent(`Quinn· ${label}`),
-        );
+        await waitFor(() => expect(screen.getByText(label)).toBeVisible());
         expect(read).toHaveBeenCalledWith(...ownerRead);
       } else if (viewer === "owner") {
         await expect(verifications.mock.results[0]?.value).resolves.toBe(
