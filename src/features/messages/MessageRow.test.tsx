@@ -89,8 +89,13 @@ const row: ChannelMessage = {
 it.each(["timeline", "thread"] as const)(
   "renders named actions in %s and restores speech presentation after an edit",
   (layout) => {
-    const authorId = "a".repeat(64);
-    const action = { ...row, authorId, content: "/me eats a drumstick" };
+    const author = keypair();
+    const relay = keypair();
+    const authorId = author.pubkey;
+    const original = message(author, "channel", "/me eats a drumstick", 1);
+    const originalWire = JSON.stringify(original);
+    const [action] = foldMessages("channel", relay.pubkey, [original]);
+    if (!action) throw new Error("Missing historical action");
     const open = vi.fn(() => true);
     const props = {
       row: action,
@@ -162,28 +167,44 @@ it.each(["timeline", "thread"] as const)(
         );
       }
 
-      view.rerender(
-        <MessageRow
-          {...props}
-          row={{ ...action, content: "Back to work", edited: true }}
-        />,
-      );
+      const speech = signed(author, {
+        kind: 40003,
+        created_at: 3,
+        content: "Back to work",
+        tags: [
+          ["h", "channel"],
+          ["e", original.id],
+        ],
+      });
+      const [editedSpeech] = foldMessages("channel", relay.pubkey, [
+        original,
+        speech,
+      ]);
+      if (!editedSpeech) throw new Error("Missing edited speech");
+      view.rerender(<MessageRow {...props} row={editedSpeech} />);
       expect(screen.getByText("Back to work")).toBeVisible();
-      view.rerender(
-        <MessageRow
-          {...props}
-          row={{
-            ...action,
-            content: "/me waves at [the docs](https://example.org)",
-            edited: true,
-          }}
-        />,
-      );
+      const narration = signed(author, {
+        kind: 40003,
+        created_at: 4,
+        content: "/me waves at [the docs](https://example.org)",
+        tags: [
+          ["h", "channel"],
+          ["e", original.id],
+        ],
+      });
+      const [editedAction] = foldMessages("channel", relay.pubkey, [
+        original,
+        speech,
+        narration,
+      ]);
+      if (!editedAction) throw new Error("Missing edited action");
+      view.rerender(<MessageRow {...props} row={editedAction} />);
       expect(screen.getByRole("link", { name: "the docs" })).toHaveAttribute(
         "href",
         "https://example.org/",
       );
       expect(screen.getByText("(edited)")).toBeVisible();
+      expect(JSON.stringify(original)).toBe(originalWire);
     } finally {
       cleanup();
     }

@@ -39,6 +39,8 @@ const viewer = keypair(),
   relay = keypair();
 const viewerName =
   new URLSearchParams(location.search).get("name")?.trim() || "Alex Morgan";
+const bodyContribution =
+  new URLSearchParams(location.search).get("presentation") === "plugin";
 const channelId = "narrated-actions";
 const now = Math.floor(Date.now() / 1000);
 const action = message(
@@ -119,6 +121,22 @@ const owner = createRelaySession(
   },
   { outboxStorage: { load: () => [], save() {} } },
 );
+// Compare the existing public body-renderer capability with the proposed host
+// row. This contribution uses sample identities, not a new presentation API.
+if (bodyContribution) {
+  extensions.registerMessage({
+    id: "narration-preview",
+    title: "Narration body preview",
+    matches: (row) =>
+      row.content.startsWith("/me ") && row.content.slice(4).trim().length > 0,
+    component: ({ message: row }) => (
+      <em>
+        {row.authorId === viewer.pubkey ? viewerName : "Dana Brooks"}{" "}
+        {row.content.slice(4).trim()}
+      </em>
+    ),
+  });
+}
 Object.assign(window, { messagesFixture: { report } });
 owner.session.channels.ensureList();
 window.addEventListener("pagehide", () => {
@@ -154,6 +172,9 @@ function Preview() {
         <Button onClick={() => location.reload()}>Reset conversation</Button>
       </header>
       <p className="action-preview-note">
+        {bodyContribution
+          ? "Current plugin API: body formatting inside the ordinary message row."
+          : "Proposed host presentation: compact narration with its own row layout."}{" "}
         A local demo. Messages stay in this preview.
       </p>
       <div
