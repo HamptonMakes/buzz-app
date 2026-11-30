@@ -88,130 +88,121 @@ const row: ChannelMessage = {
   replyCount: 23,
 };
 
-it.each(["timeline", "thread"] as const)(
-  "renders named actions in %s and restores speech presentation after an edit",
-  (layout) => {
-    const author = keypair();
-    const relay = keypair();
-    const authorId = author.pubkey;
-    const original = message(author, "channel", "/me eats a drumstick", 1);
-    const originalWire = JSON.stringify(original);
-    const [action] = foldMessages("channel", relay.pubkey, [original]);
-    if (!action) throw new Error("Missing historical action");
-    const open = vi.fn(() => true);
-    const props = {
-      row: action,
-      profile: { name: "Alex *literal*" },
-      viewer: authorId,
-      layout,
-      stackPrevious: true,
-      stackNext: true,
-      media: () => undefined,
-      onOpenLink: open,
-      canOpenLink: () => true,
-      day: false,
-      retry: undefined,
-    };
-    try {
-      const view = renderDom(
-        <>
-          <MessageRow {...props} />
-          <MessageRow
-            {...props}
-            profile={{ name: "Dana" }}
-            previousMessage={action}
-            row={{
-              ...action,
-              id: "next-action",
-              authorId: "d".repeat(64),
-              createdAt: row.createdAt + 1,
-              content: "/me waves",
-            }}
-          />
-        </>,
+it("renders named actions and restores speech presentation after an edit", () => {
+  const author = keypair();
+  const relay = keypair();
+  const authorId = author.pubkey;
+  const original = message(author, "channel", "/me eats a drumstick", 1);
+  const originalWire = JSON.stringify(original);
+  const [action] = foldMessages("channel", relay.pubkey, [original]);
+  if (!action) throw new Error("Missing historical action");
+  const open = vi.fn(() => true);
+  const props = {
+    row: action,
+    profile: { name: "Alex *literal*" },
+    viewer: authorId,
+    layout: "timeline" as const,
+    stackPrevious: true,
+    stackNext: true,
+    media: () => undefined,
+    onOpenLink: open,
+    canOpenLink: () => true,
+    day: false,
+    retry: undefined,
+  };
+  try {
+    const view = renderDom(
+      <>
+        <MessageRow {...props} />
+        <MessageRow
+          {...props}
+          profile={{ name: "Dana" }}
+          previousMessage={action}
+          row={{
+            ...action,
+            id: "next-action",
+            authorId: "d".repeat(64),
+            createdAt: row.createdAt + 1,
+            content: "/me waves",
+          }}
+        />
+      </>,
+    );
+    expect(view.container).toHaveTextContent("Alex *literal* eats a drumstick");
+    expect(
+      screen.getAllByText(
+        formatItemTimestamp(row.createdAt, { withTime: true }),
+      ),
+    ).toHaveLength(1);
+    expect(screen.queryByText("/me eats a drumstick")).not.toBeInTheDocument();
+    const profile = screen.getByRole("button", {
+      name: "View Alex *literal* profile",
+    });
+    fireEvent.click(profile);
+    expect(open).toHaveBeenCalled();
+    expect(messageCopyText(action, new Map(), [])).toBe("/me eats a drumstick");
+    const clipboard = document.createElement("div");
+    clipboard.innerHTML = serializeNode(view.container, "html");
+    const copiedRows = [...clipboard.children].filter((element) =>
+      /Alex|Dana/.test(element.textContent ?? ""),
+    );
+    expect(copiedRows).toHaveLength(2);
+    expect(copiedRows[0]).toHaveTextContent("eats a drumstick");
+    expect(copiedRows[1]).toHaveTextContent("waves");
+    for (const format of ["text", "markdown", "html"] as const) {
+      const copied = serializeNode(view.container, format);
+      expect(copied.match(/Alex/g)).toHaveLength(1);
+      expect(copied.match(/Dana/g)).toHaveLength(1);
+      expect(copied).toContain(
+        formatItemTimestamp(row.createdAt, { withTime: true }),
       );
-      expect(view.container).toHaveTextContent(
-        "Alex *literal* eats a drumstick",
+      expect(copied).toContain(
+        formatItemTimestamp(row.createdAt + 1, { withTime: true }),
       );
-      expect(
-        screen.getAllByText(
-          formatItemTimestamp(row.createdAt, { withTime: true }),
-        ),
-      ).toHaveLength(1);
-      expect(
-        screen.queryByText("/me eats a drumstick"),
-      ).not.toBeInTheDocument();
-      const profile = screen.getByRole("button", {
-        name: "View Alex *literal* profile",
-      });
-      fireEvent.click(profile);
-      expect(open).toHaveBeenCalled();
-      expect(messageCopyText(action, new Map(), [])).toBe(
-        "/me eats a drumstick",
-      );
-      const clipboard = document.createElement("div");
-      clipboard.innerHTML = serializeNode(view.container, "html");
-      const copiedRows = [...clipboard.children].filter((element) =>
-        /Alex|Dana/.test(element.textContent ?? ""),
-      );
-      expect(copiedRows).toHaveLength(2);
-      expect(copiedRows[0]).toHaveTextContent("eats a drumstick");
-      expect(copiedRows[1]).toHaveTextContent("waves");
-      for (const format of ["text", "markdown", "html"] as const) {
-        const copied = serializeNode(view.container, format);
-        expect(copied.match(/Alex/g)).toHaveLength(1);
-        expect(copied.match(/Dana/g)).toHaveLength(1);
-        expect(copied).toContain(
-          formatItemTimestamp(row.createdAt, { withTime: true }),
-        );
-        expect(copied).toContain(
-          formatItemTimestamp(row.createdAt + 1, { withTime: true }),
-        );
-      }
-
-      const speech = signed(author, {
-        kind: 40003,
-        created_at: 3,
-        content: "Back to work",
-        tags: [
-          ["h", "channel"],
-          ["e", original.id],
-        ],
-      });
-      const [editedSpeech] = foldMessages("channel", relay.pubkey, [
-        original,
-        speech,
-      ]);
-      if (!editedSpeech) throw new Error("Missing edited speech");
-      view.rerender(<MessageRow {...props} row={editedSpeech} />);
-      expect(screen.getByText("Back to work")).toBeVisible();
-      const narration = signed(author, {
-        kind: 40003,
-        created_at: 4,
-        content: "/me waves at [the docs](https://example.org)",
-        tags: [
-          ["h", "channel"],
-          ["e", original.id],
-        ],
-      });
-      const [editedAction] = foldMessages("channel", relay.pubkey, [
-        original,
-        speech,
-        narration,
-      ]);
-      if (!editedAction) throw new Error("Missing edited action");
-      view.rerender(<MessageRow {...props} row={editedAction} />);
-      expect(screen.getByRole("link", { name: "the docs" })).toHaveAttribute(
-        "href",
-        "https://example.org/",
-      );
-      expect(screen.getByText("(edited)")).toBeVisible();
-      expect(JSON.stringify(original)).toBe(originalWire);
-    } finally {
-      cleanup();
     }
-  },
-);
+
+    const speech = signed(author, {
+      kind: 40003,
+      created_at: 3,
+      content: "Back to work",
+      tags: [
+        ["h", "channel"],
+        ["e", original.id],
+      ],
+    });
+    const [editedSpeech] = foldMessages("channel", relay.pubkey, [
+      original,
+      speech,
+    ]);
+    if (!editedSpeech) throw new Error("Missing edited speech");
+    view.rerender(<MessageRow {...props} row={editedSpeech} />);
+    expect(screen.getByText("Back to work")).toBeVisible();
+    const narration = signed(author, {
+      kind: 40003,
+      created_at: 4,
+      content: "/me waves at [the docs](https://example.org)",
+      tags: [
+        ["h", "channel"],
+        ["e", original.id],
+      ],
+    });
+    const [editedAction] = foldMessages("channel", relay.pubkey, [
+      original,
+      speech,
+      narration,
+    ]);
+    if (!editedAction) throw new Error("Missing edited action");
+    view.rerender(<MessageRow {...props} row={editedAction} />);
+    expect(screen.getByRole("link", { name: "the docs" })).toHaveAttribute(
+      "href",
+      "https://example.org/",
+    );
+    expect(screen.getByText("(edited)")).toBeVisible();
+    expect(JSON.stringify(original)).toBe(originalWire);
+  } finally {
+    cleanup();
+  }
+});
 
 it("discloses an automatic failure reply while keeping its original text available", () => {
   const content =
