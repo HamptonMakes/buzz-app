@@ -1,6 +1,6 @@
 // biome-ignore-all lint/a11y/noNoninteractiveTabindex: The history region must support keyboard scrolling.
 import { AgentConnectionSetup } from "../agents/AgentConnectionSetup";
-import { type MediaReviewOrigin, useComposerScope } from "./composer-overlay";
+import { useComposerScope } from "./composer-overlay";
 import { TypingIndicator, useLiveConversationAgents } from "./TypingIndicator";
 import { ActivityGroupPreview } from "./ActivityGroupPreview";
 import { RelayedRunPreview } from "./RelayedRunPreview";
@@ -22,7 +22,10 @@ import {
   useStableRowActivity,
 } from "./activity-presentation";
 import { DayDivider } from "./MessageTimestamp";
-import type { ConversationExtensions } from "../conversation/contracts";
+import type {
+  ConversationExtensions,
+  ConversationWorkspaceProps,
+} from "../conversation/contracts";
 import type { RelaySession } from "../relay/session";
 import type { MessageAttention } from "../relay/unread";
 import {
@@ -64,7 +67,9 @@ import {
   readingPositioned,
   useReading,
 } from "./use-reading";
+import { useTrailingSheet } from "./use-trailing-sheet";
 import { useMessageReveal } from "./use-message-reveal";
+import { useMessageLinkOffer } from "./use-message-link-offer";
 import type { PageNavigation } from "../navigation/service";
 import { messageViewKey } from "./view-key";
 import { useKnownAgentPubkeys } from "../agents/use-known";
@@ -242,7 +247,11 @@ export type ChannelTimelineProps = {
   window: ChannelWindow;
   /** Local presentation at the known history start, outside message semantics. */
   intro?: ReactNode;
+  /** A card over the end of the history, in its own scroll layer. */
+  trailing?: ConversationWorkspaceProps["trailing"];
   launchPending?: boolean | undefined;
+  /** An inactive timeline can show its rows but cannot replace its workspace. */
+  offerMessageLinks?: boolean | undefined;
   /** Solo chats page history on scroll; retain an explicit button for errors. */
   historyControl?: "button" | "scroll";
   /** Personal chats keep their compact initial history spacing. */
@@ -276,7 +285,6 @@ export type ChannelTimelineProps = {
     seconds: number,
     hasComments?: boolean,
     initialAttachments?: readonly Attachment[],
-    opening?: MediaReviewOrigin,
   ): void;
 };
 
@@ -302,6 +310,7 @@ function Timeline({
   window,
   launchPending,
   intro,
+  trailing,
   historyControl = "button",
   onOpenLink,
   canOpenLink,
@@ -311,6 +320,7 @@ function Timeline({
   transient = false,
   latestRequest,
   marksRead = true,
+  offerMessageLinks = true,
   navigation,
   onOpenThread,
   onOpenMediaReview,
@@ -957,6 +967,20 @@ function Timeline({
   const scroller = useRef<HTMLElement>(null);
   const edge = useRef<HTMLDivElement>(null);
   const activityTail = useRef<HTMLDivElement>(null);
+  // The trailing card scrolls in its own sheet over the history's end; rows
+  // it stops covering can be read.
+  const {
+    restBox: trailingBox,
+    rest: restSheet,
+    restSpaceHeight,
+    restSpace,
+    sheet,
+    revealFocus,
+    coveredFrom,
+  } = useTrailingSheet(trailing, scroller, () =>
+    readingPositioned(scroller.current),
+  );
+  const hasTrailing = !!trailing;
   useLayoutEffect(() => {
     const tail = activityTail.current;
     const element = scroller.current;
@@ -968,8 +992,11 @@ function Timeline({
       }
     });
     observer.observe(tail);
+    // A new rest height moves the latest message's place.
+    if (hasTrailing && trailingBox.current)
+      observer.observe(trailingBox.current);
     return () => observer.disconnect();
-  }, []);
+  }, [hasTrailing, trailingBox]);
   useMessageSelection(scroller, rows, queries, channelId);
   // While the connection recovers, its notice is the one report, so the
   // history edge does not repeat the reason. Recovery does not retry older
@@ -1163,13 +1190,22 @@ function Timeline({
     setShowJumpToLatest(false);
     setNewMessageCount(0);
     layoutCorrection.current = true;
+    restSheet();
     const tailHeight =
-      activityTail.current?.getBoundingClientRect().height ?? 0;
+      (activityTail.current?.getBoundingClientRect().height ?? 0) +
+      restSpaceHeight();
     handle.current.scrollToIndex(rows.length - 1, {
       align: "end",
       ...(tailHeight ? { offset: tailHeight } : {}),
     });
-  }, [rows.length, window.hasNewer, queries, channelId]);
+  }, [
+    rows.length,
+    window.hasNewer,
+    queries,
+    channelId,
+    restSheet,
+    restSpaceHeight,
+  ]);
   const inlineSignal = inlineTarget?.signal;
   const targetIndex = rows.findIndex(
     (row) => row.id === (containedOwners.get(targetId ?? "") ?? targetId),
@@ -1268,6 +1304,35 @@ function Timeline({
     navigation?.target.kind === "conversation" &&
     navigation.target.panel === "members"
   );
+  const linkMessage =
+    navigation?.target.kind === "conversation"
+      ? navigation.target.messageId
+      : undefined;
+  const verifiedRoot = useCallback(() => {
+    const current = queries.channels.window(channelId);
+    return current.status === "ready" &&
+      current.freshness === "verified" &&
+      current.rows.some(
+        (row) => row.id === linkMessage && !row.threadRootId && !row.delivery,
+      )
+      ? linkMessage
+      : undefined;
+  }, [queries, channelId, linkMessage]);
+  const offeringLink = useMessageLinkOffer(
+    offerMessageLinks ? navigation : undefined,
+    verifiedRoot,
+  );
+  const pendingOffer = useRef<PageNavigation | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (offerMessageLinks) {
+      pendingOffer.current = offeringLink ? navigation : undefined;
+      return;
+    }
+    // A tab selection can interrupt this reader's offer before it reveals the row.
+    if (navigation && pendingOffer.current === navigation && verifiedRoot())
+      navigation.complete({ status: "opened" });
+    pendingOffer.current = undefined;
+  }, [navigation, offerMessageLinks, offeringLink, verifiedRoot]);
   useMessageReveal({
     scroller,
     focus: focusesTarget && inlineTarget?.focus !== false,
@@ -1275,7 +1340,7 @@ function Timeline({
     settled,
     messageId: targetId,
     signal: targetSignal,
-    ready: !!size.width && !!size.height && targetIndex >= 0,
+    ready: !offeringLink && !!size.width && !!size.height && targetIndex >= 0,
     prepare: prepareTarget,
     placed: targetPlaced,
     complete: completeTarget,
@@ -1286,7 +1351,7 @@ function Timeline({
   // visit still presented only completes. A place whose row isn't loaded opens
   // as the link first did.
   useLayoutEffect(() => {
-    if (!navigation || navigation.signal.aborted) return;
+    if (!navigation || navigation.signal.aborted || offeringLink) return;
     if (presentedVisit.current?.entryId !== navigation.entryId)
       presentedVisit.current = undefined;
     const prior = presentedVisit.current;
@@ -1348,6 +1413,7 @@ function Timeline({
     activity,
     focusesTarget,
     present,
+    offeringLink,
   ]);
   // Leaving a link's visit once it was presented, revealed or returned to, by
   // navigating on or unmounting, records where the reader was for Back/Forward.
@@ -1403,6 +1469,8 @@ function Timeline({
       !boundaryCandidate.awaitingPage &&
       !boundaryCandidate.awaitingRepair &&
       !(awayPending && !boundaryPending),
+    // Rows under the trailing card aren't shown.
+    trailing: coveredFrom,
   });
   // Shift keeps the distance from the end, so it holds the reader only while
   // the rows from their first visible item to the end are kept. Relay pages
@@ -1444,6 +1512,36 @@ function Timeline({
     reading.every(
       (id, index) => rows[rows.length - reading.length + index]?.id === id,
     );
+  // A follower's pin runs a frame after the rows change, so a new-messages line
+  // that grows a row would paint the rows below it a line lower for one frame.
+  // Virtua writes the grown height while measuring, before that frame paints:
+  // align the end then, once, as that pin does. Rows arriving with the line
+  // still hold estimated heights, and the scroller's own end can sit a pixel
+  // past Virtua's, which the two pins would trade.
+  const lastRow = useRef(0);
+  lastRow.current = rows.length - 1;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a placed line is what grows the row.
+  useLayoutEffect(() => {
+    const list = scroller.current?.querySelector("ol");
+    if (!list || !follow.current || !settled.current) return;
+    const height = list.style.height;
+    const pin = new MutationObserver(() => {
+      if (list.style.height === height) return;
+      pin.disconnect();
+      // A reader who has left the end is the reader hold's to keep.
+      if (!follow.current || !settled.current || !handle.current) return;
+      layoutCorrection.current = true;
+      const tailHeight =
+        (activityTail.current?.getBoundingClientRect().height ?? 0) +
+        restSpaceHeight();
+      handle.current.scrollToIndex(lastRow.current, {
+        align: "end",
+        ...(tailHeight ? { offset: tailHeight } : {}),
+      });
+    });
+    pin.observe(list, { attributes: true, attributeFilter: ["style"] });
+    return () => pin.disconnect();
+  }, [newMessageBoundaryId, restSpaceHeight]);
   // Without shift, rows landing above the reader push them down. Scroll by
   // that height before paint, so input that follows starts from the reader's
   // row. Rows that moved keep another row's size until they measure; hold the
@@ -1634,13 +1732,17 @@ function Timeline({
       });
     };
     measure();
-    const hold = new MutationObserver((mutations) => {
+    // Virtua committed sizes or offsets, or mounted rows.
+    const listMutated = (rowsRestyled: boolean, rowsMounted = false) => {
       consumeMovement();
       // Ignore list-only pointer-events changes during input. A row's offsets
-      // can change even when the sum of its siblings' heights does not.
+      // can change even when the sum of its siblings' heights does not, and a
+      // held row the range had not mounted can mount at its index's size,
+      // changing neither.
       if (
         list.style.height === height &&
-        !mutations.some((mutation) => mutation.target.parentNode === list)
+        !rowsRestyled &&
+        !(rowsMounted && !mounted)
       )
         return;
       height = list.style.height;
@@ -1660,12 +1762,22 @@ function Timeline({
         lastScrollTop = element.scrollTop;
       }
       logical = logicalTop();
+    };
+    const hold = new MutationObserver((mutations) =>
+      listMutated(
+        mutations.some((mutation) => mutation.target.parentNode === list),
+      ),
+    );
+    const mounts = new MutationObserver((mutations) => {
+      if (mutations.some((mutation) => mutation.addedNodes.length))
+        listMutated(false, true);
     });
     const release = (keepAnchor = false) => {
       if (!keepAnchor && heldReader.current === anchor)
         heldReader.current = undefined;
       cancelAnimationFrame(frame);
       hold.disconnect();
+      mounts.disconnect();
       element.removeEventListener("scroll", read);
       element.removeEventListener("virtua-scroll-correction", corrected);
       element.removeEventListener("scrollend", end);
@@ -1688,6 +1800,7 @@ function Timeline({
       attributeFilter: ["style"],
       subtree: true,
     });
+    mounts.observe(list, { childList: true });
     element.addEventListener("scroll", read);
     element.addEventListener("virtua-scroll-correction", corrected);
     element.addEventListener("scrollend", end);
@@ -1860,6 +1973,7 @@ function Timeline({
     if (revealIndex >= 0 && revealMessageId) {
       intent.current++;
       pendingReveal.current = { id: revealMessageId, intent: intent.current };
+      restSheet();
       follow.current = true;
       restoredAnchor.current = undefined;
       savedPosition.current = { bottom: true };
@@ -1943,7 +2057,8 @@ function Timeline({
         layoutCorrection.current = true;
         const tailHeight =
           endIndex === rows.length - 1
-            ? (activityTail.current?.getBoundingClientRect().height ?? 0)
+            ? (activityTail.current?.getBoundingClientRect().height ?? 0) +
+              restSpaceHeight()
             : 0;
         handle.current.scrollToIndex(endIndex, {
           align: "end",
@@ -1955,7 +2070,7 @@ function Timeline({
         }
       }
     };
-    let frame = requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       if (intent.current === scheduledIntent && handle.current) {
         // A request can be cancelled while the scroller is attaching.
         if (
@@ -1964,6 +2079,7 @@ function Timeline({
           latest.intent === scheduledIntent
         ) {
           scheduledIntent = ++intent.current;
+          restSheet();
           endIndex = rows.length - 1;
           restore = null;
           pendingRestore.current = undefined;
@@ -2011,8 +2127,9 @@ function Timeline({
               recordPosition(scroller.current, true);
               layoutCorrection.current = true;
             }
-            cancelAnimationFrame(frame);
-            frame = requestAnimationFrame(restorePosition);
+            // Virtua wrote this height before paint; following in a later
+            // frame would paint rows below a grown one pushed down first.
+            restorePosition();
           });
           observer.observe(list, {
             attributes: true,
@@ -2063,6 +2180,8 @@ function Timeline({
     latestRequest,
     containedOwners,
     newMessageBoundaryId,
+    restSheet,
+    restSpaceHeight,
   ]);
   // After positioning reads it: a load that ends without rows lands no page.
   useLayoutEffect(() => {
@@ -2300,6 +2419,7 @@ function Timeline({
       data-activity-history-scope=""
       data-buzz-launch-pending={launchPending ? "settling" : undefined}
       data-jump-visible={jumpVisible || undefined}
+      data-trailing={trailing ? "" : undefined}
       onWheel={(event) => gesture(event.deltaY < 0 && !event.ctrlKey)}
       onTouchStart={(event) => {
         touchY.current = event.touches[0]?.clientY;
@@ -2363,6 +2483,7 @@ function Timeline({
           event.target.closest<HTMLElement>("[data-message-id]")?.dataset
             .messageId,
         );
+        revealFocus(event.target);
       }}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) {
@@ -2689,7 +2810,15 @@ function Timeline({
         />
         <div className={styles.timelineEnd} aria-hidden="true" />
       </div>
+      {restSpace}
     </section>
   );
-  return <MessageContextMenus>{feed}</MessageContextMenus>;
+  return (
+    <>
+      <MessageContextMenus>{feed}</MessageContextMenus>
+      {/* After the history, so keyboard order follows the card's place
+          between the history and the composer. */}
+      {sheet}
+    </>
+  );
 }
