@@ -2,6 +2,7 @@ import type { RelaySession } from "../relay/session";
 
 export type ComposerDraftSend = {
   text: string;
+  treatment?: string;
   forward?: import("./forward-clipboard").ForwardReference;
   draft: string;
   retirementCursor?: number | undefined;

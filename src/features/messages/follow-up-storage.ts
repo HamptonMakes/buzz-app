@@ -1,3 +1,4 @@
+import { treatmentTags } from "../relay/message-treatment";
 import { forwardReference, type ForwardReference } from "./forward-clipboard";
 import {
   clearView,
@@ -17,6 +18,8 @@ export type FollowUpMessage = {
   channelId: string;
   forward?: ForwardReference;
   text: string;
+  /** Additive: older hosts still send the natural fallback body. */
+  treatment?: string;
   recipients: readonly string[];
   explicitRecipientIds?: readonly string[];
   attachments: readonly UploadedAttachment[];
@@ -197,6 +200,9 @@ function valid(value: unknown): value is SavedFollowUp {
   const v = value as SavedFollowUp;
   // Malformed chips stay in storage; this build cannot send them.
   try {
+    if (v.treatment !== undefined && typeof v.treatment !== "string")
+      return false;
+    treatmentTags(v.treatment);
     if (v.tokens !== undefined) {
       if (!Array.isArray(v.tokens)) return false;
       messageTokenTags(v.tokens);

@@ -13,6 +13,10 @@ import {
   type MessageComposerProps,
 } from "../messages/MessageComposer";
 import { MessageRow, type MessageRowProps } from "../messages/MessageRow";
+import {
+  PluginMessageBody,
+  type MessageBodyProps,
+} from "../messages/PluginMessageBody";
 import { ReplyBranch } from "../messages/ReplyBranch";
 import { ReplySummary } from "../messages/ReplySummary";
 import {
@@ -25,6 +29,7 @@ import type {
   AttachmentRenderer,
   CodeBlockRenderer,
   ComposerTool,
+  ComposerCommand,
   ComposerAccessory,
   ComposerCompletion,
   ComposerAnnotator,
@@ -119,6 +124,9 @@ export type Conversation = {
   registerIdentityMark(mark: IdentityMark): void;
   /** Lets a plugin keep messages a composer is about to publish; see `SendGate`. */
   registerSendGate(gate: SendGate): void;
+  commands: ContributionReader<ComposerCommand>;
+  /** Expand slash commands before ordinary delivery; removed with the plugin. */
+  registerCommand(command: ComposerCommand): void;
   /** Publishes a message a send gate kept, as the same event the composer
    * would have sent, and resolves to its event id. It doesn't repeat the
    * composer's checks. Rejects when the session can't send it. */
@@ -140,6 +148,9 @@ export type Conversation = {
     Conversation: (props: EmbeddedConversationProps) => ReactNode;
     Composer: (props: Omit<MessageComposerProps, "extensions">) => ReactNode;
     Message: (props: Omit<MessageRowProps, "extensions">) => ReactNode;
+    /** A message's body without its row: the plugin renderer that claims it,
+     * or host Markdown with inline, link and code block renderers. */
+    MessageBody: (props: MessageBodyProps) => ReactNode;
     /** Controlled native reply grouping for caller-owned retained readers. */
     ReplyBranch: typeof ReplyBranch;
     /** Native reply summary from the caller's count and participant facts. */
@@ -242,6 +253,8 @@ export class ConversationService extends Service implements Conversation {
   private readonly actionEntries;
   readonly identityMarks;
   private readonly identityMarkEntries;
+  readonly commands;
+  private readonly commandEntries;
   readonly sendGates;
   private readonly sendGateEntries;
   private readonly tabEntries;
@@ -313,6 +326,12 @@ export class ConversationService extends Service implements Conversation {
       snapshot: identityMarks.snapshot,
       subscribe: identityMarks.subscribe,
     };
+    const commands = createContributions<ComposerCommand>(ctx);
+    this.commandEntries = commands;
+    this.commands = {
+      snapshot: commands.snapshot,
+      subscribe: commands.subscribe,
+    };
     const sendGates = createContributions<SendGate>(ctx);
     this.sendGateEntries = sendGates;
     this.sendGates = {
@@ -375,6 +394,9 @@ export class ConversationService extends Service implements Conversation {
       Message: (props: Omit<MessageRowProps, "extensions">) => (
         <MessageRow {...props} extensions={this} />
       ),
+      MessageBody: (props: MessageBodyProps) => (
+        <PluginMessageBody {...props} extensions={this} />
+      ),
       ReplyBranch,
       ReplySummary,
       get Tabs() {
@@ -430,6 +452,18 @@ export class ConversationService extends Service implements Conversation {
     validate(value);
     this.identityMarkEntries.register(this.ctx, value);
   }
+  registerCommand(value: ComposerCommand) {
+    if (
+      !value ||
+      !/^[a-z0-9][a-z0-9._-]*$/.test(value.id) ||
+      !/^[a-z][a-z0-9-]{0,31}$/.test(value.command) ||
+      typeof value.expand !== "function"
+    )
+      throw new Error(
+        "A composer command needs an id, command and expand function",
+      );
+    this.commandEntries.register(this.ctx, value);
+  }
   registerSendGate(value: SendGate) {
     if (
       !value ||
@@ -465,6 +499,8 @@ export class ConversationService extends Service implements Conversation {
       typeof value.ownsAttachment !== "function"
     )
       throw new Error("A message renderer's ownsAttachment must be a function");
+    if (value.presentation !== undefined && value.presentation !== "compact")
+      throw new Error("Unknown message row presentation");
     this.messageEntries.register(this.ctx, value);
   }
   registerAccessory(value: ComposerAccessory) {
@@ -569,6 +605,16 @@ export class ConversationService extends Service implements Conversation {
         ?.open({ version: 1, kind: "settings", section });
     },
   });
+  get linkPanels() {
+    const panels = this.ctx.reflect.get("panels");
+    return (
+      panels &&
+      Object.freeze({
+        resolve: panels.resolve,
+        subscribe: panels.subscribe,
+      })
+    );
+  }
   registerCodeBlock(value: CodeBlockRenderer) {
     validate(value);
     if (typeof value.matches !== "function")

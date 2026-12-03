@@ -1,0 +1,6 @@
+{
+  "id": "example.narration",
+  "name": "Narrated actions",
+  "apiVersion": 1,
+  "description": "Use /me to narrate an action in a conversation."
+}

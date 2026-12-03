@@ -1,3 +1,5 @@
+import manifest from "../../examples/narration/manifest.json";
+import * as narration from "../../examples/narration/plugin.js";
 // Review preview: production conversation components and outbox, local sample events.
 import { Context } from "@deepseek-ai/cordis";
 import { useEffect, useState, useSyncExternalStore } from "react";
@@ -18,6 +20,7 @@ import {
   profile,
   roster,
   signed,
+  threadWindowPage,
 } from "../../src/features/relay/testing";
 import { createPluginManager } from "../../src/plugins/manager";
 import { Button } from "../../src/shared/design-system/ui/Button";
@@ -33,45 +36,12 @@ const viewer = keypair(),
   relay = keypair();
 const viewerName =
   new URLSearchParams(location.search).get("name")?.trim() || "Alex Morgan";
-const bodyContribution =
-  new URLSearchParams(location.search).get("presentation") === "plugin";
 const context = new Context();
 const plugins = createPluginManager(context, {
   bundled: [],
   builtIn: [
     ...conversationFeatures,
-    ...(bodyContribution
-      ? [
-          {
-            manifest: {
-              id: "example.narration-preview",
-              name: "Narration body preview",
-              apiVersion: 1 as const,
-            },
-            module: {
-              inject: ["conversation"],
-              apply(ctx: Context) {
-                // Real plugin lifecycle and public body contract; sample identities.
-                ctx.conversation.registerMessage({
-                  id: "narration",
-                  title: "Narration body preview",
-                  matches: (row) =>
-                    row.content.startsWith("/me ") &&
-                    row.content.slice(4).trim().length > 0,
-                  component: ({ message: row }) => (
-                    <em>
-                      {row.authorId === viewer.pubkey
-                        ? viewerName
-                        : "Dana Brooks"}{" "}
-                      {row.content.slice(4).trim()}
-                    </em>
-                  ),
-                });
-              },
-            },
-          },
-        ]
-      : []),
+    { manifest: { ...manifest, apiVersion: 1 }, module: narration },
   ],
 });
 const extensions = new ConversationService(context);
@@ -80,8 +50,9 @@ const now = Math.floor(Date.now() / 1000);
 const action = message(
   viewer,
   channelId,
-  "/me hands over a resignation letter",
+  `${viewerName} hands over a resignation letter`,
   Math.floor((now - 120) / 60) * 60,
+  [["treatment", "action"]],
 );
 const events = [
   metadata(relay, channelId, "watercooler"),
@@ -93,12 +64,14 @@ const events = [
   message(
     viewer,
     channelId,
-    "/me reaches for the stapler",
+    `${viewerName} reaches for the stapler`,
     action.created_at + 1,
+    [["treatment", "action"]],
   ),
   message(boss, channelId, "Needs a cover sheet.", now - 60),
-  message(boss, channelId, "/me schedules a follow-up", now - 15, [
+  message(boss, channelId, "Dana Brooks schedules a follow-up", now - 15, [
     ["e", action.id, "", "reply"],
+    ["treatment", "action"],
   ]),
 ];
 const report = { publications: [] as RelayEvent[] };
@@ -114,32 +87,47 @@ const owner = createRelaySession(
       return { update() {}, retry() {}, dispose() {} };
     },
     async query(filters) {
-      return filters.flatMap((filter) => {
-        const rows = events.filter((event) => matchesEvent(event, filter));
-        if (filter.depth_limit) {
-          return rows
-            .filter(
-              (event) =>
-                filter.thread_cursor === undefined ||
-                event.created_at > filter.thread_cursor ||
-                (event.created_at === filter.thread_cursor &&
-                  event.id > (filter.thread_cursor_id ?? "")),
-            )
-            .sort(
-              (a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id),
-            )
-            .slice(0, filter.limit);
-        }
-        return filter.top_level
-          ? [
-              ...rows,
-              bounds(relay, channelId, "head", {
-                has_more: false,
-                next_cursor: null,
-              }),
-            ]
-          : rows;
-      });
+      return (
+        await Promise.all(
+          filters.map(async (filter) => {
+            if (filter.thread_window)
+              return threadWindowPage(
+                {
+                  relay,
+                  scope: "https://preview.example",
+                  viewer: viewer.pubkey,
+                },
+                filter,
+                events,
+              );
+            const rows = events.filter((event) => matchesEvent(event, filter));
+            if (filter.depth_limit) {
+              return rows
+                .filter(
+                  (event) =>
+                    filter.thread_cursor === undefined ||
+                    event.created_at > filter.thread_cursor ||
+                    (event.created_at === filter.thread_cursor &&
+                      event.id > (filter.thread_cursor_id ?? "")),
+                )
+                .sort(
+                  (a, b) =>
+                    a.created_at - b.created_at || a.id.localeCompare(b.id),
+                )
+                .slice(0, filter.limit);
+            }
+            return filter.top_level
+              ? [
+                  ...rows,
+                  bounds(relay, channelId, "head", {
+                    has_more: false,
+                    next_cursor: null,
+                  }),
+                ]
+              : rows;
+          }),
+        )
+      ).flat();
     },
     writer: {
       kinds: [5, 7, 9],
@@ -190,10 +178,8 @@ function Preview() {
         <Button onClick={() => location.reload()}>Reset conversation</Button>
       </header>
       <p className="action-preview-note">
-        {bodyContribution
-          ? "Current plugin API: body formatting inside the ordinary message row."
-          : "Proposed host presentation: compact narration with its own row layout."}{" "}
-        A local demo. Messages stay in this preview.
+        Optional narration plugin with ordinary signed messages. A local demo.
+        Messages stay in this preview.
       </p>
       <div
         className="action-preview-panes"

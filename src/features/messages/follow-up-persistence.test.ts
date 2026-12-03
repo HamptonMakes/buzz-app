@@ -82,7 +82,9 @@ function fixture(
   let persisted = structuredClone(records);
   if (records.length || !journals.has(partition))
     journals.set(partition, persisted);
-  const publish = vi.fn(async () => {});
+  const publish = vi.fn(
+    async (_event: import("../relay/events").RelayEvent) => {},
+  );
   const save = vi.fn(
     async (value: readonly OutgoingEvent[], options?: { force?: string }) => {
       if (incremental) {
@@ -284,6 +286,8 @@ it("restores ordered payloads in the same account/community without automaticall
   };
   first.enqueue({
     ...message,
+    text: "Alex remembers this",
+    treatment: "action",
     attachments: [attachment],
     references: ["c".repeat(64)],
   });
@@ -292,10 +296,11 @@ it("restores ordered payloads in the same account/community without automaticall
   await restored.owner.ready;
   restored.finish();
   expect(restored.queue.snapshot().map((row) => row.text)).toEqual([
-    "Remember this",
+    "Alex remembers this",
     "Second",
   ]);
   expect(restored.queue.snapshot()[0]?.message).toMatchObject({
+    treatment: "action",
     attachments: [attachment],
     references: ["c".repeat(64)],
     picks: message.picks,
@@ -317,12 +322,19 @@ it("restores ordered payloads in the same account/community without automaticall
   );
   expect(restored.send).toHaveBeenCalledWith(
     "chat",
-    "Remember this",
+    "Alex remembers this",
     [agent],
     [attachment],
     followUpRecovery(id),
     ["c".repeat(64)],
     message.picks,
+    "action",
+  );
+  await vi.waitFor(() =>
+    expect(restored.publish.mock.calls[0]?.[0]).toMatchObject({
+      content: expect.stringContaining("Alex remembers this"),
+      tags: expect.arrayContaining([["treatment", "action"]]),
+    }),
   );
   expect(
     followUpStorage(scope)

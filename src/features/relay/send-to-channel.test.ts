@@ -387,7 +387,18 @@ it("a host reply signs its chips once and retries the exact bytes; the public AP
   await h.outbox.ready();
   h.writer.publish.mockRejectedValueOnce(new Error("network cut"));
   const id = signMessageTokens([token], () =>
-    h.messages.reply("channel", root.id, "Review", [author.pubkey]),
+    h.messages.reply(
+      "channel",
+      root.id,
+      "Alex reviews",
+      [author.pubkey],
+      [],
+      root.id,
+      [],
+      {},
+      undefined,
+      "action",
+    ),
   );
   await vi.waitFor(() =>
     expect(
@@ -399,6 +410,7 @@ it("a host reply signs its chips once and retries the exact bytes; the public AP
     .find((item) => item.event.id === id)?.signed;
   assert.exists(saved);
   expect(saved.tags).toContainEqual(messageTokenTags([token])[0]);
+  expect(saved.tags).toContainEqual(["treatment", "action"]);
   h.outbox.retry(id);
   await vi.waitFor(() => expect(h.writer.publish).toHaveBeenCalledTimes(2));
   expect(JSON.stringify(h.writer.publish.mock.calls[1]?.[0])).toBe(
@@ -407,7 +419,9 @@ it("a host reply signs its chips once and retries the exact bytes; the public AP
   expect(h.writer.sign).toHaveBeenCalledTimes(1);
   // Outside the host scope, extra arguments are ignored.
   const send = h.messages.send as (...args: unknown[]) => string;
-  const plain = send("channel", "Plain", [], [], undefined, [], {}, [token]);
+  const plain = send("channel", "Plain", [], [], undefined, [], {}, undefined, [
+    token,
+  ]);
   await vi.waitFor(() =>
     expect(h.writer.publish.mock.calls.at(-1)?.[0].id).toBe(plain),
   );

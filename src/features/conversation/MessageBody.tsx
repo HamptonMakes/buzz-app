@@ -84,7 +84,7 @@ export function MessageCard({
     >
       <WithTargetOpener
         component={renderer.component}
-        props={{ message }}
+        props={{ message, children }}
         registry={registry}
         entry={renderer}
       />

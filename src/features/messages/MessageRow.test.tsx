@@ -3,7 +3,7 @@ import {
   createLocalAgentActivity,
   REPLY_CORRELATION_MS,
 } from "../agents/local-activity";
-import { StrictMode } from "react";
+import { Profiler, StrictMode } from "react";
 import { ExpandedActivityGroupContext } from "./ActivityDisclosure";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
@@ -31,6 +31,7 @@ import {
 } from "./spring-loaded-drag";
 import { serializeSelection } from "./selection-copy";
 import { useShowingDraft } from "./draft-places";
+import { markThreadRoot } from "./missing-thread-roots";
 import { clearView, writeView } from "../../shared/view-state";
 import {
   profileTarget,
@@ -54,6 +55,7 @@ import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
 import { MessageRow } from "./MessageRow";
 import { MessageContextMenus } from "./MessageActionBar";
+import { selectMessage } from "./message-selection";
 import { ReplySummary } from "./ReplySummary";
 import { setClockPreference } from "../../shared/clock-preference";
 import {
@@ -88,22 +90,43 @@ const row: ChannelMessage = {
   replyCount: 23,
 };
 
-it("renders named actions and restores speech presentation after an edit", () => {
+const compactRenderers = [
+  {
+    id: "action",
+    key: "example/action",
+    pluginId: "example",
+    revision: "1",
+    title: "Action",
+    presentation: "compact" as const,
+    matches: (row: ChannelMessage) => row.treatment === "action",
+    component: ({ children }: { children?: import("react").ReactNode }) => (
+      <div>{children}</div>
+    ),
+  },
+];
+const noContributions: never[] = [];
+const compactExtensions = {
+  tools: { snapshot: () => noContributions, subscribe: () => () => {} },
+  inline: { snapshot: () => noContributions, subscribe: () => () => {} },
+  messages: { snapshot: () => compactRenderers, subscribe: () => () => {} },
+};
+
+it("keeps signed narration readable through edits and plugin removal", () => {
   const author = keypair();
   const relay = keypair();
-  const authorId = author.pubkey;
-  const original = message(author, "channel", "/me eats a drumstick", 1);
+  const original = message(author, "channel", "Alex eats a drumstick", 1, [
+    ["treatment", "action"],
+  ]);
   const originalWire = JSON.stringify(original);
   const [action] = foldMessages("channel", relay.pubkey, [original]);
-  if (!action) throw new Error("Missing historical action");
+  if (!action) throw new Error("Missing action");
   const open = vi.fn(() => true);
   const props = {
     row: action,
-    profile: { name: "Alex *literal*" },
-    viewer: authorId,
+    extensions: compactExtensions,
+    profile: { name: "Alex renamed" },
+    viewer: author.pubkey,
     layout: "timeline" as const,
-    stackPrevious: true,
-    stackNext: true,
     media: () => undefined,
     onOpenLink: open,
     canOpenLink: () => true,
@@ -111,93 +134,43 @@ it("renders named actions and restores speech presentation after an edit", () =>
     retry: undefined,
   };
   try {
-    const view = renderDom(
-      <>
-        <MessageRow {...props} />
-        <MessageRow
-          {...props}
-          profile={{ name: "Dana" }}
-          previousMessage={action}
-          row={{
-            ...action,
-            id: "next-action",
-            authorId: "d".repeat(64),
-            createdAt: row.createdAt + 1,
-            content: "/me waves",
-          }}
-        />
-      </>,
+    const view = renderDom(<MessageRow {...props} />);
+    expect(screen.getByText("Alex eats a drumstick")).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "View Alex renamed profile" }),
     );
-    expect(view.container).toHaveTextContent("Alex *literal* eats a drumstick");
-    expect(
-      screen.getAllByText(
-        formatItemTimestamp(row.createdAt, { withTime: true }),
-      ),
-    ).toHaveLength(1);
-    expect(screen.queryByText("/me eats a drumstick")).not.toBeInTheDocument();
-    const profile = screen.getByRole("button", {
-      name: "View Alex *literal* profile",
-    });
-    fireEvent.click(profile);
     expect(open).toHaveBeenCalled();
-    expect(messageCopyText(action, new Map(), [])).toBe("/me eats a drumstick");
-    const clipboard = document.createElement("div");
-    clipboard.innerHTML = serializeNode(view.container, "html");
-    const copiedRows = [...clipboard.children].filter((element) =>
-      /Alex|Dana/.test(element.textContent ?? ""),
+    expect(messageCopyText(action, new Map(), [])).toBe(
+      "Alex eats a drumstick",
     );
-    expect(copiedRows).toHaveLength(2);
-    expect(copiedRows[0]).toHaveTextContent("eats a drumstick");
-    expect(copiedRows[1]).toHaveTextContent("waves");
     for (const format of ["text", "markdown", "html"] as const) {
-      const copied = serializeNode(view.container, format);
-      expect(copied.match(/Alex/g)).toHaveLength(1);
-      expect(copied.match(/Dana/g)).toHaveLength(1);
-      expect(copied).toContain(
-        formatItemTimestamp(row.createdAt, { withTime: true }),
-      );
-      expect(copied).toContain(
-        formatItemTimestamp(row.createdAt + 1, { withTime: true }),
+      expect(serializeNode(view.container, format)).toContain(
+        "Alex eats a drumstick",
       );
     }
-
-    const speech = signed(author, {
+    const edit = signed(author, {
       kind: 40003,
       created_at: 3,
-      content: "Back to work",
+      content: "Alex waves at [the docs](https://example.org)",
       tags: [
         ["h", "channel"],
         ["e", original.id],
       ],
     });
-    const [editedSpeech] = foldMessages("channel", relay.pubkey, [
-      original,
-      speech,
-    ]);
-    if (!editedSpeech) throw new Error("Missing edited speech");
-    view.rerender(<MessageRow {...props} row={editedSpeech} />);
-    expect(screen.getByText("Back to work")).toBeVisible();
-    const narration = signed(author, {
-      kind: 40003,
-      created_at: 4,
-      content: "/me waves at [the docs](https://example.org)",
-      tags: [
-        ["h", "channel"],
-        ["e", original.id],
-      ],
-    });
-    const [editedAction] = foldMessages("channel", relay.pubkey, [
-      original,
-      speech,
-      narration,
-    ]);
-    if (!editedAction) throw new Error("Missing edited action");
-    view.rerender(<MessageRow {...props} row={editedAction} />);
+    const [edited] = foldMessages("channel", relay.pubkey, [original, edit]);
+    expect(edited?.treatment).toBe("action");
+    if (!edited) throw new Error("Missing edit");
+    view.rerender(<MessageRow {...props} row={edited} />);
     expect(screen.getByRole("link", { name: "the docs" })).toHaveAttribute(
       "href",
       "https://example.org/",
     );
     expect(screen.getByText("(edited)")).toBeVisible();
+    view.rerender(
+      <MessageRow {...props} row={edited} extensions={undefined} />,
+    );
+    expect(screen.getByText("Alex renamed")).toBeVisible();
+    expect(screen.getByRole("link", { name: "the docs" })).toBeVisible();
     expect(JSON.stringify(original)).toBe(originalWire);
   } finally {
     cleanup();
@@ -777,6 +750,257 @@ it("renders the signed whole-thread total rather than only direct replies", () =
   );
   expect(html).toContain('aria-label="View thread: 3 replies"');
   expect(html).toContain("3 replies</span>");
+});
+it("draws a thread-title root as one line that opens its thread, and in full in the thread", async () => {
+  const open = vi.fn();
+  const title = {
+    ...row,
+    content: "Fix the login test",
+    threadTitle: true as const,
+  };
+  const props = {
+    profile: { name: "Alex" },
+    media: () => undefined,
+    onOpenLink: () => false,
+    day: false,
+    retry: undefined,
+    onOpenThread: open,
+  };
+  try {
+    const { rerender } = renderDom(<MessageRow row={title} {...props} />);
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: /^Thread by Alex: Fix the login test, /,
+      }),
+    );
+    expect(open).toHaveBeenCalledWith("root", "root");
+    // The thread's own summary stays its control, with its reply count.
+    expect(
+      screen.getByRole("button", { name: "View thread: 23 replies" }),
+    ).toBeInTheDocument();
+    rerender(<MessageRow row={title} {...props} layout="thread" />);
+    expect(screen.queryByRole("button", { name: /^Thread by/ })).toBeNull();
+    expect(screen.getByText("Fix the login test")).toBeInTheDocument();
+    // A failed send keeps its full row, so its Retry stays in the timeline.
+    rerender(<MessageRow row={{ ...title, delivery: "failed" }} {...props} />);
+    expect(screen.queryByRole("button", { name: /^Thread by/ })).toBeNull();
+  } finally {
+    cleanup();
+  }
+});
+it("leaves the title's author out of its line's repliers, but not a message's", () => {
+  const props = {
+    profile: { name: "Alex" },
+    media: () => undefined,
+    onOpenLink: () => false,
+    day: false,
+    retry: undefined,
+    onOpenThread: () => {},
+  };
+  const repliers = (container: HTMLElement) =>
+    [...container.querySelectorAll("[data-thread-summary] [title]")].map((e) =>
+      e.getAttribute("title"),
+    );
+  const replied = { ...row, participants: ["author", "agent"] };
+  try {
+    const { container, rerender } = renderDom(
+      <MessageRow
+        row={{ ...replied, content: "Fix the login test", threadTitle: true }}
+        {...props}
+      />,
+    );
+    expect(repliers(container)).toEqual(["agent"]);
+    rerender(<MessageRow row={replied} {...props} />);
+    expect(repliers(container)).toEqual(["agent", "author"]);
+  } finally {
+    cleanup();
+  }
+});
+it("draws a thread title's inline content, such as custom emoji, on its line", () => {
+  const empty: never[] = [];
+  const emoji = [
+    {
+      key: "emoji:custom",
+      pluginId: "emoji",
+      revision: "1",
+      id: "custom",
+      title: "Custom emoji",
+      matches: ({ text }: { text: string }) =>
+        [...text.matchAll(/:ship:/g)].map((match) => ({
+          start: match.index,
+          end: match.index + match[0].length,
+        })),
+      component: ({ text }: { text: string }) => (
+        <img alt={text} src="https://relay.test/ship.png" />
+      ),
+    },
+  ];
+  try {
+    renderDom(
+      <MessageRow
+        row={{ ...row, content: ":ship: the fix", threadTitle: true }}
+        profile={{ name: "Alex" }}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        onOpenThread={() => {}}
+        extensions={{
+          tools: { snapshot: () => empty, subscribe: () => () => {} },
+          inline: { snapshot: () => emoji, subscribe: () => () => {} },
+        }}
+      />,
+    );
+    const line = screen.getByRole("button", {
+      name: /^Thread by Alex: :ship: the fix, /,
+    }).parentElement;
+    expect(line?.querySelector('img[alt=":ship:"]')).not.toBeNull();
+    expect(line?.textContent).toContain(" the fix");
+  } finally {
+    cleanup();
+  }
+});
+it("keeps a thread title's spoilers hidden, and the full row when it holds more than a title", () => {
+  const subscribe = () => () => {};
+  const empty: never[] = [];
+  const title = { ...row, threadTitle: true as const };
+  const props = {
+    profile: { name: "Alex" },
+    media: () => undefined,
+    onOpenLink: () => false,
+    day: false,
+    retry: undefined,
+    onOpenThread: () => {},
+  };
+  try {
+    const { rerender } = renderDom(
+      <MessageRow
+        row={{ ...title, content: "Release details ||surprise||" }}
+        {...props}
+      />,
+    );
+    const line = screen.getByRole("button", {
+      name: /^Thread by Alex: Release details \[Spoiler\], /,
+    }).parentElement;
+    expect(line?.textContent).toContain("Release details [Spoiler]");
+    expect(line?.textContent).not.toContain("surprise");
+    // An edit that adds a body shows the whole message.
+    rerender(
+      <MessageRow
+        row={{ ...title, content: "Release\n\nThe details", edited: true }}
+        {...props}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /^Thread by/ })).toBeNull();
+    expect(screen.getByText("The details")).toBeInTheDocument();
+    // A message renderer that claims the root keeps its card.
+    const cards = [
+      {
+        key: "card:release",
+        pluginId: "card",
+        revision: "1",
+        id: "release",
+        title: "Release card",
+        matches: () => true,
+        component: () => <p>Release card body</p>,
+      },
+    ];
+    rerender(
+      <MessageRow
+        row={{ ...title, content: "Release" }}
+        {...props}
+        extensions={{
+          tools: { snapshot: () => empty, subscribe },
+          inline: { snapshot: () => empty, subscribe },
+          messages: { snapshot: () => cards, subscribe },
+        }}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /^Thread by/ })).toBeNull();
+    expect(screen.getByText("Release card body")).toBeInTheDocument();
+  } finally {
+    cleanup();
+  }
+});
+it("keeps a thread title's Reply, reactions and accessories on its line", () => {
+  const subscribe = () => () => {};
+  const channels = { channels: [], status: "ready" };
+  const noTyping: never[] = [];
+  const catalog = { entries: [] };
+  const profiles = new Map();
+  const library = { identities: [] };
+  const session = {
+    channels: { list: () => channels, subscribeList: subscribe },
+    messages: {},
+    emoji: { snapshot: () => catalog, subscribe },
+    profiles: { snapshot: () => profiles, subscribe },
+    agentChoices: { snapshot: () => library, subscribe },
+    typing: { snapshot: () => noTyping, subscribe },
+  } as unknown as RelaySession;
+  const noEntries: never[] = [];
+  const empty = { snapshot: () => noEntries, subscribe };
+  const entries = [
+    {
+      id: "summary",
+      key: "test:summary",
+      pluginId: "test",
+      revision: "1",
+      title: "Activity summary",
+      placement: "message" as const,
+      decoratesMessageSummary: true,
+      component: (
+        props: import("../conversation/contracts").ComposerAccessoryProps,
+      ) => <span data-decorated="">{props.renderMessageSummary?.()}</span>,
+    },
+    {
+      id: "activity",
+      key: "test:activity",
+      pluginId: "test",
+      revision: "1",
+      title: "Agent activity",
+      placement: "response" as const,
+      component: () => <button type="button">Stop</button>,
+    },
+  ];
+  const open = vi.fn();
+  const view = renderMessage({
+    row: {
+      ...row,
+      content: "Fix the login test",
+      threadTitle: true,
+      reactions: [{ content: "👍", events: [{ id: "r1", authorId: "juno" }] }],
+    },
+    profile: { name: "Alex" },
+    session,
+    scope: "test",
+    onOpenThread: open,
+    extensions: {
+      inline: empty,
+      links: empty,
+      messages: empty,
+      tools: empty,
+      accessories: { snapshot: () => entries, subscribe },
+    },
+  });
+  try {
+    const line = screen.getByRole("button", {
+      name: /^Thread by Alex: Fix the login test, /,
+    });
+    const entry = line.closest<HTMLElement>("[data-message-id]");
+    // Keyboard reply (t, Right Arrow) uses the row's own Reply control.
+    const reply = screen.getByRole("button", { name: "Reply" });
+    expect(reply.closest('[role="group"]')).not.toBeNull();
+    fireEvent.click(reply);
+    expect(open).toHaveBeenCalledWith("root", "root", "reply");
+    // The decorated summary and the message's work stay on the line.
+    expect(
+      entry?.querySelector("[data-decorated] [data-thread-summary]"),
+    ).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(entry?.querySelector("[data-message-reactions]")).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
 });
 it("selects this thread, adds an accessible unread cue and preserves the total reply count", () => {
   const { html, snapshot } = render({ observedCount: 2 });
@@ -1733,7 +1957,7 @@ it("retires the fullscreen image viewer when its retained row is suspended", () 
 });
 
 it.each(["peer", "own"] as const)(
-  "lists Mark unread above Copy message for a managed %s message",
+  "lists the managed %s message's actions, Mark unread above Copy message",
   async (author) => {
     const snapshot = { channels: [{ id: row.channelId }], status: "ready" };
     const operations: never[] = [];
@@ -1764,7 +1988,7 @@ it.each(["peer", "own"] as const)(
         subscribe: () => () => {},
         subscribeSync: () => () => {},
         snapshot: () => undefined,
-        attention: () => ({ unread: false, forced: false, viewing: true }),
+        attention: () => ({ unread: false, viewing: true }),
         following: () => false,
       },
     } as unknown as RelaySession;
@@ -1791,7 +2015,6 @@ it.each(["peer", "own"] as const)(
       ).toEqual(
         author === "own"
           ? [
-              "Mark as unread",
               "Copy message",
               "Send to channel",
               "Copy link",
@@ -1898,6 +2121,179 @@ it.each([
     }
   },
 );
+
+it.each([
+  {
+    name: "a copy with no replies replies in its source thread",
+    patch: { sentFromThread: { rootId: "source" }, replyCount: 0 },
+    reply: "source",
+  },
+  {
+    name: "a copy with replies keeps its own thread",
+    patch: { sentFromThread: { rootId: "source" } },
+    reply: "root",
+    view: "root",
+  },
+  {
+    name: "a top-level message starts its own thread",
+    patch: { replyCount: 0 },
+    reply: "root",
+  },
+  {
+    name: "a reply replies in its thread",
+    patch: { threadRootId: "parent", replyCount: 0 },
+    reply: "parent",
+  },
+])("$name", ({ patch, reply, view: viewRoot }) => {
+  const thread = vi.fn();
+  const view = renderMessage({
+    row: { ...row, ...patch },
+    viewer: row.authorId,
+    onOpenThread: thread,
+  });
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    expect(thread).toHaveBeenLastCalledWith(reply, reply, "reply");
+    const summary = screen.queryByRole("button", { name: /^View thread/ });
+    expect(!!summary).toBe(!!viewRoot);
+    if (summary) {
+      fireEvent.click(summary);
+      expect(thread).toHaveBeenLastCalledWith(viewRoot, viewRoot);
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+it("a copy with no replies shows no thread activity of its own", () => {
+  const agent = "a".repeat(64);
+  const typing: readonly TypingEntry[] = [
+    { channelId: row.channelId, threadRootId: "root", pubkey: agent },
+  ];
+  const channels = { channels: [], status: "ready" };
+  const library = { identities: [{ pubkey: agent, name: "Brain" }] };
+  const session = {
+    channels: { list: () => channels, subscribeList: () => () => {} },
+    messages: {},
+    agentChoices: { snapshot: () => library, subscribe: () => () => {} },
+    typing: { snapshot: () => typing, subscribe: () => () => {} },
+  } as unknown as RelaySession;
+  const props = {
+    viewer: row.authorId,
+    session,
+    onOpenThread: vi.fn(),
+  };
+  const view = renderMessage({ ...props, row: { ...row, replyCount: 0 } });
+  try {
+    expect(
+      screen.getByRole("button", { name: /^View thread.*working$/ }),
+    ).toBeInTheDocument();
+    view.rerender(
+      <MessageRow
+        row={{ ...row, replyCount: 0, sentFromThread: { rootId: "source" } }}
+        profile={undefined}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        {...props}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /^View thread/ })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+it("a copy with its own saved draft keeps that draft's thread", () => {
+  const scope = `https://demo.invalid:${"a".repeat(64)}`;
+  // Drafts are keyed by a real event id.
+  const copy = {
+    ...row,
+    id: "c".repeat(64),
+    replyCount: 0,
+    sentFromThread: { rootId: "source" },
+  };
+  const key = `draft:${copy.channelId}:thread:${copy.id}`;
+  const channels = { channels: [], status: "ready" };
+  const library = { identities: [] };
+  const typing: readonly never[] = [];
+  const session = {
+    scope,
+    channels: { list: () => channels, subscribeList: () => () => {} },
+    messages: {},
+    agentChoices: { snapshot: () => library, subscribe: () => () => {} },
+    typing: { snapshot: () => typing, subscribe: () => () => {} },
+  } as unknown as RelaySession;
+  const thread = vi.fn();
+  const view = renderMessage({
+    session,
+    row: copy,
+    viewer: copy.authorId,
+    onOpenThread: thread,
+  });
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    expect(thread).toHaveBeenLastCalledWith("source", "source", "reply");
+    // A draft saved under the copy before copies replied in their source.
+    act(() => {
+      writeView(scope, key, { text: "Half a reply", recipients: [] });
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "View thread: Draft reply" }),
+    );
+    expect(thread).toHaveBeenLastCalledWith(copy.id, copy.id);
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    expect(thread).toHaveBeenLastCalledWith(copy.id, copy.id, "reply");
+    act(() => clearView(scope, key));
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    expect(thread).toHaveBeenLastCalledWith("source", "source", "reply");
+  } finally {
+    view.unmount();
+    clearView(scope, key);
+  }
+});
+
+it("a copy whose original root is confirmed missing replies under itself", () => {
+  const scope = `https://demo.invalid:${"b".repeat(64)}`;
+  const channels = { channels: [], status: "ready" };
+  const library = { identities: [] };
+  const typing: readonly never[] = [];
+  const session = {
+    scope,
+    channels: { list: () => channels, subscribeList: () => () => {} },
+    messages: {},
+    agentChoices: { snapshot: () => library, subscribe: () => () => {} },
+    typing: { snapshot: () => typing, subscribe: () => () => {} },
+  } as unknown as RelaySession;
+  const thread = vi.fn();
+  const view = renderMessage({
+    session,
+    row: { ...row, replyCount: 0, sentFromThread: { rootId: "gone" } },
+    viewer: row.authorId,
+    onOpenThread: thread,
+  });
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    expect(thread).toHaveBeenLastCalledWith("gone", "gone", "reply");
+    // Another channel's or community's missing root changes nothing here.
+    act(() => markThreadRoot(scope, "elsewhere", "gone", false));
+    act(() => markThreadRoot(`${scope}x`, row.channelId, "gone", false));
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    expect(thread).toHaveBeenLastCalledWith("gone", "gone", "reply");
+    act(() => markThreadRoot(scope, row.channelId, "gone", false));
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    expect(thread).toHaveBeenLastCalledWith("root", "root", "reply");
+    // A later read that finds the root sends replies back to it.
+    act(() => markThreadRoot(scope, row.channelId, "gone", true));
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    expect(thread).toHaveBeenLastCalledWith("gone", "gone", "reply");
+  } finally {
+    view.unmount();
+    markThreadRoot(scope, "elsewhere", "gone", true);
+    markThreadRoot(`${scope}x`, row.channelId, "gone", true);
+  }
+});
 
 it.each([true, false])(
   "offers thread starts only where the conversation starts threads (startsThreads=%s)",
@@ -2273,15 +2669,20 @@ it.each([undefined, "canonical-root"])(
 );
 
 it("shows unbadged working-agent avatars and shared dots only while a known agent types in this thread", () => {
-  // The viewer's own agents come from the library; no loaded row names them.
-  // Another person's agent only declares itself in its profile.
+  // The viewer's own agents come from the library. Another person's agent only
+  // declares itself in its profile.
   const agent = "a".repeat(64);
   const other = "b".repeat(64);
   const foreign = "c".repeat(64);
   const cached = new Map([[foreign, { name: "Stranger", isAgent: true }]]);
+  // Brain already replied in this thread, so the row profiles carry its
+  // picture; the working cue shows it although the library lists none.
+  const participantProfiles = new Map([
+    [agent, { name: "Brain", picture: "https://safe/brain" }],
+  ]);
   const library = {
     identities: [
-      { pubkey: agent, name: "Brain", avatar: "https://safe/brain" },
+      { pubkey: agent, name: "Brain" },
       { pubkey: other, name: "Pinky" },
     ],
   };
@@ -2326,6 +2727,8 @@ it("shows unbadged working-agent avatars and shared dots only while a known agen
   let view = renderMessage({
     session,
     media,
+    row: { ...row, participants: [agent] },
+    participantProfiles,
     onOpenThread: () => {},
     extensions: {
       inline: empty,
@@ -2435,6 +2838,26 @@ it("bounds reply participants and projects artwork with fallback initials", () =
     expect(trigger).toHaveTextContent("+2");
     expect(media).toHaveBeenCalledWith("https://safe/avatar", "small");
     expect(media).not.toHaveBeenCalledWith("http://unsafe", "small");
+  } finally {
+    view.unmount();
+  }
+});
+
+it("shows a fourth replier instead of a +1 count", () => {
+  const view = renderMessage({
+    row: { ...row, participants: ["p1", "p2", "p3", "p4"] },
+    onOpenThread: () => {},
+  });
+  try {
+    const trigger = screen.getByRole("button", {
+      name: "View thread: 23 replies",
+    });
+    expect(
+      [...trigger.querySelectorAll("[title]")].map((e) =>
+        e.getAttribute("title"),
+      ),
+    ).toEqual(["p4", "p3", "p2", "p1"]);
+    expect(trigger).not.toHaveTextContent("+");
   } finally {
     view.unmount();
   }
@@ -3057,7 +3480,12 @@ it("contains a broken plugin message action to its own contribution", () => {
   try {
     renderDom(
       <MessageRow
-        row={{ ...row, content: "/me eats a drumstick", replyCount: 0 }}
+        row={{
+          ...row,
+          content: "Alex eats a drumstick",
+          treatment: "action",
+          replyCount: 0,
+        }}
         session={session}
         profile={undefined}
         media={() => undefined}
@@ -3071,7 +3499,7 @@ it("contains a broken plugin message action to its own contribution", () => {
         }}
       />,
     );
-    expect(screen.getByText("eats a drumstick")).toBeInTheDocument();
+    expect(screen.getByText("Alex eats a drumstick")).toBeInTheDocument();
     expect(screen.getByText("healthy marker")).toBeVisible();
     expect(screen.queryByText("never")).toBeNull();
     // Disabling and re-enabling is a fresh installation with a fresh boundary.
@@ -3081,6 +3509,118 @@ it("contains a broken plugin message action to its own contribution", () => {
     expect(screen.getByText("healthy marker")).toBeVisible();
   } finally {
     error.mockRestore();
+    cleanup();
+  }
+});
+
+it("keeps a mounted row unrendered while a plugin re-registers an action it does not show", async () => {
+  const listeners = new Set<() => void>();
+  const checks = { remind: 0, mark: 0 };
+  // A plugin refreshing its matcher drops the action and registers a copy.
+  const remind = () => ({
+    id: "remind",
+    title: "Remind",
+    key: "test.plugin/remind",
+    pluginId: "test.plugin",
+    revision: "one",
+    matches: () => {
+      checks.remind++;
+      return true;
+    },
+    component: () => null,
+  });
+  const marked = {
+    id: "mark",
+    title: "Mark",
+    key: "test.plugin/mark",
+    pluginId: "test.plugin",
+    revision: "one",
+    matches: () => {
+      checks.mark++;
+      return true;
+    },
+    component: () => null,
+    marker: () => <span>kept marker</span>,
+  };
+  let actions: ReturnType<typeof remind>[] = [remind(), marked];
+  const swap = (next: typeof actions) => {
+    actions = next;
+    act(() => {
+      for (const listener of listeners) listener();
+    });
+  };
+  const none: never[] = [];
+  const empty = { snapshot: () => none, subscribe: () => () => {} };
+  const channelList = { channels: [], status: "ready" };
+  const session = {
+    viewer: "viewer",
+    presence: {
+      subscribe: () => () => {},
+      status: () => "unknown",
+      limited: () => false,
+    },
+    unread: {
+      subscribe: () => () => {},
+      subscribeSync: () => () => {},
+      snapshot: () => undefined,
+      following: () => false,
+    },
+    messages: { report: undefined },
+    channels: { subscribeList: () => () => {}, list: () => channelList },
+  } as unknown as RelaySession;
+  const commits = vi.fn();
+  const draw = (content: string) => (
+    <Profiler id="row" onRender={commits}>
+      <MessageRow
+        row={{ ...row, content, replyCount: 0 }}
+        session={session}
+        profile={undefined}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        extensions={{
+          tools: empty,
+          inline: empty,
+          actions: {
+            snapshot: () => actions,
+            subscribe(listener: () => void) {
+              listeners.add(listener);
+              return () => void listeners.delete(listener);
+            },
+          },
+        }}
+      />
+    </Profiler>
+  );
+  try {
+    const view = renderDom(draw("Root"));
+    commits.mockClear();
+    checks.remind = 0;
+    for (let refresh = 0; refresh < 4; refresh++) {
+      swap([marked]);
+      swap([remind(), marked]);
+    }
+    expect({
+      commits: commits.mock.calls.length,
+      remind: checks.remind,
+    }).toEqual({ commits: 0, remind: 0 });
+    // A row render matches the shown marker once.
+    checks.mark = 0;
+    view.rerender(draw("Edited root"));
+    expect(checks.mark).toBe(1);
+    expect(screen.getByText("kept marker")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "More message actions" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "Remind" }),
+    ).toBeInTheDocument();
+    swap([marked]);
+    await waitFor(() =>
+      expect(screen.queryByRole("menuitem", { name: "Remind" })).toBeNull(),
+    );
+  } finally {
     cleanup();
   }
 });
@@ -4369,7 +4909,7 @@ it("lets message plugins open targets through the row's link handler", async () 
         {...rowProps}
         row={{
           ...row,
-          content: "/me Root",
+          content: "Root",
           id: "reply",
           threadRootId: "root",
           replyCount: 0,
@@ -4380,7 +4920,7 @@ it("lets message plugins open targets through the row's link handler", async () 
     expect(screen.getByText("Alex")).toBeVisible();
     expect(screen.getByText("Saved marker")).toBeVisible();
     expect(serializeNode(document.body, "text").match(/Alex/g)).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Body /me Root" }));
+    fireEvent.click(screen.getByRole("button", { name: "Body Root" }));
     expect(open).toHaveBeenLastCalledWith("panel:body", { rootId: "root" });
     // The whole-body renderer hides inline text; remove it to reach inline.
     messages = [];
@@ -4821,6 +5361,7 @@ it.each(["unmatched", "collapsed"] as const)(
     const entry = {
       id: "card",
       title: "Card",
+      presentation: "compact" as const,
       key: "fixture.card:card",
       pluginId: "fixture.card",
       revision: "one",
@@ -4971,7 +5512,7 @@ it.each([
     forged: false,
     viewer: undefined,
     label: "Logan’s agent",
-    content: "/me waves",
+    content: "Quinn waves",
   },
 ])(
   "names an agent's owner from its signed profile ($case)",
@@ -5019,7 +5560,13 @@ it.each([
       profiles: directory.queries,
     } as unknown as RelaySession;
     const view = renderMessage({
-      row: { ...row, authorId: agent.pubkey, content: content ?? row.content },
+      row: {
+        ...row,
+        authorId: agent.pubkey,
+        content: content ?? row.content,
+        ...(content ? { treatment: "action" } : {}),
+      },
+      ...(content ? { extensions: compactExtensions } : {}),
       profile: quinn,
       // Timelines pass row-selected profiles, which never include the owner.
       participantProfiles: new Map([[agent.pubkey, quinn]]),
@@ -6035,7 +6582,6 @@ it("reads a relayed line's date when Message timestamps hides its clock", () => 
     setClockPreference({ messageTimestamps: "show" });
   }
 });
-
 it("shows an expanded agents line's send time, under Message timestamps", () => {
   const subscribe = () => () => {};
   const profiles = new Map();
@@ -6094,5 +6640,46 @@ it("shows an expanded agents line's send time, under Message timestamps", () => 
   } finally {
     cleanup();
     setClockPreference({ messageTimestamps: "show" });
+  }
+});
+
+it("keeps focus on a selected message row when its menu closes with Escape", async () => {
+  const { container } = renderDom(
+    <MessageContextMenus>
+      <div>
+        <MessageRow
+          row={{ ...row, authorId: "ab".repeat(32) }}
+          profile={{ name: "author" }}
+          media={() => undefined}
+          onOpenLink={() => true}
+          canOpenLink={() => true}
+          day={false}
+          retry={undefined}
+        />
+      </div>
+    </MessageContextMenus>,
+  );
+  try {
+    const avatar = screen.getByRole("button", { name: "View author profile" });
+    const rowElement = container.querySelector<HTMLElement>(
+      `[data-message-id="${row.id}"]`,
+    );
+    if (!rowElement) throw new Error("expected message row");
+    selectMessage(rowElement);
+    const selected = document.activeElement as HTMLElement;
+    expect(selected).not.toBe(avatar);
+    expect(selected.contains(avatar)).toBe(true);
+
+    fireEvent.keyDown(selected, { key: "F10", shiftKey: true });
+    const menu = await screen.findByRole("menu");
+    await waitFor(() =>
+      expect(menu.contains(document.activeElement)).toBe(true),
+    );
+
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(selected));
+  } finally {
+    cleanup();
   }
 });

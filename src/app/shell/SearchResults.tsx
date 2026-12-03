@@ -89,6 +89,7 @@ import {
   FilterGuidePreview,
   FilterSyntax,
   guideFilters,
+  operatorOf,
   syntaxOf,
 } from "./SearchFilterGuide";
 import { MatchRank, matchName, matchRank } from "../../features/search/match";
@@ -124,13 +125,17 @@ import {
   useMessageRerank,
 } from "./message-rerank";
 import {
-  MESSAGE_SEARCH_MIN_CHARS,
+  PREFIX_SEARCH_MIN_CHARS,
   SEARCH_MIN_CHARS,
-  messageSearchable,
+  prefixSearchable,
   searchDebounce,
   searchable,
 } from "../../shared/search-debounce";
-import { matchPerson, normalizeName } from "../../features/search/person-match";
+import {
+  matchPerson,
+  normalizeName,
+  peopleSearch,
+} from "../../features/search/person-match";
 import {
   personKey,
   rankPeople,
@@ -146,6 +151,7 @@ import {
   isViewerHandle,
   normalizeFromHandle,
   normalizeInChannel,
+  parseAuthorKindFilter,
   operatorMatches,
   parseSearchOperators,
   searchTextSyntax,
@@ -355,7 +361,23 @@ export function SearchResults({
           edit: operand,
           label: "Remove author me",
         });
-      else if (person) {
+      else if (
+        kind === "from" &&
+        session.searchFrom &&
+        parseAuthorKindFilter(value)
+      ) {
+        const authorKind = parseAuthorKindFilter(value);
+        const canonical = `from:${authorKind}`;
+        restored.push({
+          operand,
+          text: canonical,
+          edit: canonical,
+          label:
+            authorKind === "agents"
+              ? "Remove agents-only filter"
+              : "Remove people-only filter",
+        });
+      } else if (person) {
         const name = resolveName(
           pubkey,
           profiles.get(pubkey)?.name ?? pubkey.slice(0, 10),
@@ -430,11 +452,16 @@ export function SearchResults({
   const authorPrompt = asking
     ? undefined
     : operatorMatches(query, /(?:^|\s)(from:@?|in:@)([^\s]*)$/gi).at(-1);
-  // `me` is the viewer, never a name to pick.
+  // `me` is the viewer and `people`/`agents` are author-kind filters, never names to pick.
   const pickerPrompt =
     !!authorPrompt &&
     !isHexPubkey(authorPrompt[2] ?? "") &&
-    !isViewerHandle(authorPrompt[2] ?? "");
+    !isViewerHandle(authorPrompt[2] ?? "") &&
+    !(
+      authorPrompt[1]?.toLowerCase() === "from:" &&
+      session.searchFrom &&
+      parseAuthorKindFilter(authorPrompt[2] ?? "")
+    );
   const channels = useMemo(
     () =>
       list.channels.filter(
@@ -627,6 +654,40 @@ export function SearchResults({
         ]),
       ),
     [channels, profiles, resolveName],
+  );
+  // A group DM's name lists one name per person, often a handle, so it is
+  // also found by its people's other names: each typed word starts a word of
+  // some member's name, handle or verified names ("ann bo" finds
+  // "amoss, bkay" when they are Ann Moss and Bo Kay).
+  const memberNames = useMemo(
+    () =>
+      new Map(
+        channels.flatMap((channel) =>
+          channel.channelType === "dm" &&
+          (channel.participants?.length ?? 0) > 1
+            ? [
+                [
+                  channel.id,
+                  [
+                    ...new Set(
+                      (channel.participants ?? []).flatMap((pubkey) => {
+                        const profile = profiles.get(pubkey);
+                        return [
+                          profile?.name,
+                          profile?.username,
+                          profile?.verified?.displayName,
+                          profile?.verified?.username,
+                          profile?.verified?.fullName,
+                        ].filter((name): name is string => !!name);
+                      }),
+                    ),
+                  ],
+                ],
+              ]
+            : [],
+        ),
+      ),
+    [channels, profiles],
   );
   const operatorChannel = parsed.in ? normalizeInChannel(parsed.in) : "";
   // `in:@person` names your direct message with them, by key, `me` or name.
@@ -829,7 +890,7 @@ export function SearchResults({
     parsed.since === null &&
     parsed.until === null &&
     (parsed.in === null || !!effectiveChannelId) &&
-    messageSearchable(parsed.text) &&
+    prefixSearchable(parsed.text) &&
     !searchTextSyntax(parsed.text).fullText
       ? parsed.text
       : "";
@@ -846,7 +907,7 @@ export function SearchResults({
     [deviceIndex, searchKey],
   );
   const mergeRef = useRef<DeviceMerge>(undefined);
-  // With the setting off there is no merge, and the relay's hits show as on main.
+  // Without the device index, or when sorted newest first, there is no merge.
   const nextMerge =
     deviceFirst &&
     nextDeviceMerge(mergeRef.current, {
@@ -1366,6 +1427,33 @@ export function SearchResults({
     if (!ranks.has(label)) ranks.set(label, matchRank(label, needle));
     return ranks.get(label);
   };
+  // Typed words split as `matchName` splits them, so "bkay, rjord" (as a DM's
+  // name is written) and "@bkay" match a member's name too.
+  const typedWords = needle.split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+  const conversationRanks = new Map<string, MatchRank | undefined>();
+  /** How a conversation's name matches, or for a group DM, its members'
+   * names: a looser match (`MatchRank.words`) than any match on its name.
+   * Ranked once per conversation per render. */
+  const conversationRank = (channel: ChannelSummary) => {
+    if (conversationRanks.has(channel.id))
+      return conversationRanks.get(channel.id);
+    let rank = rankName(names.get(channel.id) ?? channel.name);
+    const aliases = memberNames.get(channel.id);
+    if (
+      rank === undefined &&
+      aliases &&
+      typedWords.length &&
+      typedWords.every((word) =>
+        aliases.some((alias) => {
+          const found = matchRank(alias, word);
+          return found !== undefined && found <= MatchRank.wordStart;
+        }),
+      )
+    )
+      rank = MatchRank.words;
+    conversationRanks.set(channel.id, rank);
+    return rank;
+  };
   // What the viewer chose before for this typed text. Only candidates that
   // match count, so a stale choice cannot add a row.
   const picked = usage.pick(
@@ -1373,8 +1461,7 @@ export function SearchResults({
     new Set([
       ...channels
         .filter(
-          ({ id }) =>
-            parsed.text && rankName(names.get(id) ?? "") !== undefined,
+          (channel) => parsed.text && conversationRank(channel) !== undefined,
         )
         .map(({ id }) => `channel:${id}`),
       ...publicChannels.channels.map(({ id }) => `channel:${id}`),
@@ -1386,10 +1473,15 @@ export function SearchResults({
   // The store matches public channels by the same rule (`matchRank`).
   // The shared search order, with archived channels half a step behind live
   // ones in the same place.
-  const rankOf = (label: string, key: string, archived?: boolean) => {
-    const rank = rankName(label) ?? MatchRank.words + 1;
-    return searchOrder(usage, picked, { key, rank }) + (archived ? 0.5 : 0);
-  };
+  const orderOf = (
+    rank: MatchRank | undefined,
+    key: string,
+    archived?: boolean,
+  ) =>
+    searchOrder(usage, picked, { key, rank: rank ?? MatchRank.words + 1 }) +
+    (archived ? 0.5 : 0);
+  const rankOf = (label: string, key: string, archived?: boolean) =>
+    orderOf(rankName(label), key, archived);
   /** Whether a search order is an exact name, live (-2) or archived (-1.5). */
   const exact = (rank: number) => rank < -1;
   const byMatch = <T,>(rows: readonly T[], rank: (row: T) => number) =>
@@ -1398,8 +1490,8 @@ export function SearchResults({
       .sort((a, b) => a.rank - b.rank)
       .map(({ row }) => row);
   const channelRank = (channel: ChannelSummary) =>
-    rankOf(
-      names.get(channel.id) ?? channel.name,
+    orderOf(
+      conversationRank(channel),
       `channel:${channel.id}`,
       channel.archived,
     );
@@ -1408,7 +1500,7 @@ export function SearchResults({
       (channel) =>
         parsed.text &&
         !sidebarHidden(channel) &&
-        rankName(names.get(channel.id) ?? "") !== undefined,
+        conversationRank(channel) !== undefined,
     ),
     channelRank,
   );
@@ -1796,7 +1888,11 @@ export function SearchResults({
   }: (typeof rankedPeople)[number]): SearchDestination & {
     score: number;
   } => {
-    const matches = matchPerson(person.label, peopleNeedle)?.positions;
+    const matches = matchPerson(
+      person.label,
+      peopleNeedle,
+      peopleSearch,
+    )?.positions;
     const key = personKey(person.pubkey);
     const newSession = !!openAgentSession && sessionAgents.has(person.pubkey);
     const dm = liveDms.get(person.pubkey);
@@ -1878,13 +1974,13 @@ export function SearchResults({
   // People and the conversations you have with them are one list, in the
   // People order: a one-to-one DM is the closest relationship (band 0) and a
   // group DM the next (band 1), as the exact name and the earlier pick lead
-  // either way. A DM found only by a looser match than any person can have
-  // (inside a word, initials, words in any order) follows every person.
+  // either way. A DM found only by a looser match than a later word (inside a
+  // word, initials, words in any order) follows every person.
   // Equal places put the most recent conversation first.
   const recency = (channel: ChannelSummary | undefined) =>
     channel ? (channel.lastActivityAt ?? channel.updatedAt ?? 0) : 0;
   const dmOrder = (channel: ChannelSummary) => {
-    const rank = rankName(names.get(channel.id) ?? channel.name);
+    const rank = conversationRank(channel);
     const band =
       rank === MatchRank.exact || `channel:${channel.id}` === picked
         ? 0
@@ -1898,11 +1994,11 @@ export function SearchResults({
   // People match by username and verified full name too, so the group grades
   // by the best match among its shown rows, not the label of its first row: a
   // person's own match, or a DM's match on its name. A name that starts with
-  // the text, a later word, or else part of a name.
+  // the text, a later word or the words in any order, or else part of a name.
   const personTier = (rank: number) =>
     rank <= MatchRank.prefix
       ? rank
-      : rank <= 3
+      : rank <= 4
         ? MatchRank.wordStart
         : MatchRank.substring;
   const shownPeople = [
@@ -1917,8 +2013,7 @@ export function SearchResults({
     ...dmResults.map((channel) => ({
       order: dmOrder(channel),
       recent: recency(channel),
-      tier:
-        rankName(names.get(channel.id) ?? channel.name) ?? MatchRank.substring,
+      tier: conversationRank(channel) ?? MatchRank.substring,
       row: () => ({
         ...conversationDestination(channel),
         score: dmRank(channel),
@@ -1944,7 +2039,8 @@ export function SearchResults({
   // Other unread conversations lead an empty search, so Enter opens the
   // first, unless turned off: DMs, then mentions of you, then threads you're
   // in, then the rest, each most recent first. Muted ones stay quiet, as in
-  // the app's unread indicator, except for a mention of you.
+  // the app's unread indicator, except for a mention of you or a message
+  // marked unread, which keeps its own tier.
   const unreadFirst = useUnreadFirstPreference().enabled;
   const unreadIds = useUnreadChannelIds(
     session.unread,
@@ -1962,7 +2058,9 @@ export function SearchResults({
     unreadFirst &&
     id !== currentChannelId &&
     unreadIds.has(id) &&
-    (!muted.includes(id) || !!reasons.get(id)?.mention);
+    (!muted.includes(id) ||
+      !!reasons.get(id)?.mention ||
+      !!reasons.get(id)?.marked);
   const tier = ({ id, channelType }: ChannelSummary) =>
     channelType === "dm"
       ? 0
@@ -2093,10 +2191,15 @@ export function SearchResults({
       : name;
   };
   const terms = useMemo(() => searchTerms(parsed.text), [parsed.text]);
+  const authorKind =
+    parsed.from && session.searchFrom
+      ? parseAuthorKindFilter(parsed.from)
+      : undefined;
   const rerank = useMessageRerank({
     decisions,
     community,
     query: parsed.text,
+    authorKind,
     messages: messageHits,
     enabled:
       rerankable && !!parsed.text && !search.newestFirst && !search.loading,
@@ -2268,23 +2371,9 @@ export function SearchResults({
         ask: !!openAsk && !offline,
         agent: askAgent?.name,
         scoped: !!scopedChannelId,
+        people: session.searchFrom,
       })
     : [];
-  const guideGroup: SearchGroup = {
-    label: "Filters",
-    why: "Type one, or press ↵ to add it",
-    destinations: filters.map((filter) => ({
-      key: `guide:${filter.key}`,
-      label: filter.label,
-      // A filter with no example here has no second line.
-      ...(filter.examples.length
-        ? { detail: filter.examples.map(([example]) => example).join(" · ") }
-        : {}),
-      icon: filter.icon,
-      trailing: <FilterSyntax operator={filter.key} text={syntaxOf(filter)} />,
-      run: () => addFilter(filter.syntax),
-    })),
-  };
   /** A guide example as the chip choosing it would make, when it is one. */
   const exampleChip = (example: string): SearchChip | undefined => {
     const restored = restoreChips(example).chips[0];
@@ -2303,12 +2392,41 @@ export function SearchResults({
         }
       : undefined;
   };
+  const guideGroup: SearchGroup = {
+    label: "Filters",
+    why: "Type one, or press ↵ to add it",
+    destinations: filters.map((filter) => {
+      const examples =
+        filter.key === "people"
+          ? []
+          : filter.examples.filter(([example]) => example !== filter.syntax);
+      return {
+        key: `guide:${filter.key}`,
+        label: filter.label,
+        // A filter with no distinct example here has no second line.
+        ...(examples.length
+          ? { detail: examples.map(([example]) => example).join(" · ") }
+          : {}),
+        icon: filter.icon,
+        trailing: (
+          <FilterSyntax operator={operatorOf(filter)} text={syntaxOf(filter)} />
+        ),
+        run: () => {
+          setGuideQuery(undefined);
+          const chip = exampleChip(filter.syntax);
+          if (chip) selectChip(query.length, query.length, chip);
+          else addFilter(filter.syntax);
+        },
+      };
+    }),
+  };
   const guidePreview = (row: SearchDestination | undefined) => {
     const filter = filters.find(({ key }) => `guide:${key}` === row?.key);
     return filter ? (
       <FilterGuidePreview
         filter={filter}
         onTry={(example) => {
+          setGuideQuery(undefined);
           const chip = exampleChip(example);
           // As a picker would: it replaces a typed filter of its kind.
           if (chip) selectChip(query.length, query.length, chip);
@@ -2382,10 +2500,14 @@ export function SearchResults({
               : search.tooShort
                 ? // Only the last word is matched as a prefix, so name it
                   // once earlier words make the whole query long enough.
-                  `Type at least ${MESSAGE_SEARCH_MIN_CHARS} characters${/\s/.test(parsed.text.trim()) ? " in the last word" : ""} to search messages.`
+                  `Type at least ${PREFIX_SEARCH_MIN_CHARS} characters${/\s/.test(parsed.text.trim()) ? " in the last word" : ""} to search messages.`
                 : search.onlyExclusions
                   ? "Add a word or “phrase” to search for alongside -exclusions."
-                  : "No matching messages in accessible conversations."
+                  : search.needsText
+                    ? authorKind === "agents"
+                      ? "Type words to search messages from agents."
+                      : "Type words to search messages from people."
+                    : "No matching messages in accessible conversations."
             : scopedChannelId
               ? "Type to search messages in this conversation."
               : "Type to search messages in this community.";
@@ -2901,7 +3023,8 @@ export function SearchResults({
             (messagesPending || directoryPending),
           onMove: () => setMovedFor(searchKey),
           unsearched:
-            !guideOpen && (search.tooShort || search.onlyExclusions)
+            !guideOpen &&
+            (search.tooShort || search.onlyExclusions || search.needsText)
               ? { Messages: messageEmpty }
               : undefined,
           preview: guideOpen

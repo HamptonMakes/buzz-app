@@ -82,8 +82,8 @@ function containedWithin(inner, outer) {
   );
 }
 
-// The real composer/outbox preserves the command while the thread reads it as narration.
-test("sending /me preserves the authored event and renders an action in its thread", async ({
+// The optional plugin expands the command before the ordinary signed delivery.
+test("sending /me signs readable tagged text and renders an action in its thread", async ({
   page,
 }) => {
   await page.clock.setFixedTime(new Date("2026-11-24T18:42:10Z"));
@@ -94,7 +94,9 @@ test("sending /me preserves the authored event and renders an action in its thre
         .locator("[data-message-id]")
         .filter({ hasText: "hands over a resignation letter" });
       await root
-        .getByText("hands over a resignation letter", { exact: true })
+        .getByText("Alex Morgan hands over a resignation letter", {
+          exact: true,
+        })
         .hover();
       await root.getByRole("button", { name: "Reply", exact: true }).click();
       const thread = page.getByRole("complementary", {
@@ -111,7 +113,7 @@ test("sending /me preserves the authored event and renders an action in its thre
         .locator("[data-message-id]")
         .filter({ hasText: "eats a drumstick" });
       await expect(
-        action.getByText("eats a drumstick", { exact: true }),
+        action.getByText("Alex Morgan eats a drumstick", { exact: true }),
       ).toBeVisible();
       await expect(action).toContainText("Alex Morgan eats a drumstick");
       await expect
@@ -119,7 +121,14 @@ test("sending /me preserves the authored event and renders an action in its thre
           page.evaluate(
             () =>
               window.messagesFixture.report.publications.filter(
-                (event) => event.content === "/me eats a drumstick",
+                (event) =>
+                  event.content === "Alex Morgan eats a drumstick" &&
+                  event.tags.some(
+                    (tag) =>
+                      tag.length === 2 &&
+                      tag[0] === "treatment" &&
+                      tag[1] === "action",
+                  ),
               ).length,
           ),
         )
@@ -146,7 +155,7 @@ test("sending /me preserves the authored event and renders an action in its thre
         const start = first.querySelector("time").firstChild;
         const walker = document.createTreeWalker(last, NodeFilter.SHOW_TEXT);
         let end = walker.nextNode();
-        while (end && end.textContent !== "eats a drumstick") {
+        while (end && end.textContent !== "Alex Morgan eats a drumstick") {
           end = walker.nextNode();
         }
         range.setStart(start, 0);
@@ -156,7 +165,7 @@ test("sending /me preserves the authored event and renders an action in its thre
         selection.addRange(range);
       }, ids);
       await action
-        .getByText("eats a drumstick", { exact: true })
+        .getByText("Alex Morgan eats a drumstick", { exact: true })
         .click({ button: "right" });
       await page
         .getByRole("menuitem", { name: "Quote highlight", exact: true })
@@ -522,7 +531,7 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
       history.evaluate(
         (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
       );
-    await expect(history.locator("[data-message-id]")).toHaveCount(62);
+    await expect(history.locator("[data-message-id]")).toHaveCount(11);
     // Loading belongs to history; the composer retains its live region idle.
     // A message's toolbar keeps an empty status for its copy; none speaks.
     await expect(
@@ -754,12 +763,12 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
       el.dispatchEvent(new Event("scroll"));
     });
     await page.evaluate(() => window.messagesFixture.live());
-    await expect(history.locator("[data-message-id]")).toHaveCount(63);
+    await expect(history.locator("[data-message-id]")).toHaveCount(12);
     await expect.poll(() => history.evaluate((el) => el.scrollTop)).toBe(100);
     await draft.fill("keep first draft");
     await choose("Second root");
     await expect(draft).toHaveJSProperty("value", "");
-    await expect(history.locator("[data-message-id]")).toHaveCount(61);
+    await expect(history.locator("[data-message-id]")).toHaveCount(10);
     await expect.poll(gap).toBeLessThan(2);
     await draft.fill("reject second reply");
     await draft.press("Enter");
@@ -806,7 +815,7 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
     for (const [index, kind] of [9, 40002].entries()) {
       await page.evaluate((value) => window.messagesFixture.deep(value), kind);
       await expect(history.locator("[data-message-id]")).toHaveCount(
-        64 + index,
+        13 + index,
       );
       const literal = history
         .getByText("literal deep message", { exact: false })

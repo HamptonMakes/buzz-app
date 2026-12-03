@@ -95,9 +95,11 @@ export function followUpMessage(
                 recovery,
                 message.references,
                 message.picks,
+                ...(message.treatment ? [message.treatment] : []),
               ),
             );
           if (
+            !message.treatment &&
             !recovery &&
             !message.references.length &&
             !Object.keys(message.picks).length
@@ -116,6 +118,7 @@ export function followUpMessage(
             recovery,
             message.references,
             message.picks,
+            ...(message.treatment ? [message.treatment] : []),
           );
         },
       );

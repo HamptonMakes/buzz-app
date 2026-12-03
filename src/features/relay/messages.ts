@@ -1,3 +1,4 @@
+import { messageTreatment, treatmentTags } from "./message-treatment";
 import {
   forwardBody,
   forwardQuote,
@@ -261,6 +262,7 @@ export function createMessages(
         tags: [
           ["h", channelId],
           ["e", targetId],
+          ...treatmentTags(messageTreatment(original.tags)),
           ...attachmentSource.tags.filter((tag) => tag[0] === "imeta"),
           ...emojiTags(content),
         ],
@@ -489,6 +491,7 @@ export function createMessages(
       recovery?: OutboxRecovery,
       references: readonly string[] = [],
       picks: MentionPicks = {},
+      treatment?: string,
     ) {
       if (!channelId) throw new Error("A channel is required");
       const message = attachmentMessage(content, attachments, relayOrigin);
@@ -504,6 +507,7 @@ export function createMessages(
             ...emojiTags(content),
             ...message.tags,
             ...signedMessageTokenTags(),
+            ...treatmentTags(treatment),
           ],
         },
         ...(recovery ? [recovery] : []),
@@ -646,6 +650,7 @@ export function createMessages(
           ["buzz:sent-from-thread", thread.rootId, ...(label ? [label] : [])],
           // Links the copy to its reply so later edits reach both.
           ["buzz:copy-of", original.id],
+          ...treatmentTags(row.treatment),
           // Sharing does not notify the original recipients again. Preserve display binding only.
           ...referenceTags(
             row.edited
@@ -673,6 +678,7 @@ export function createMessages(
       references: readonly string[] = [],
       picks: MentionPicks = {},
       mediaTargetUrl?: string,
+      treatment?: string,
     ) {
       if (!channelId) throw new Error("A channel is required");
       if (!/^[0-9a-f]{64}$/.test(rootId))
@@ -705,6 +711,7 @@ export function createMessages(
           ...emojiTags(content),
           ...message.tags,
           ...signedMessageTokenTags(),
+          ...treatmentTags(treatment),
         ],
       });
     },
@@ -713,11 +720,13 @@ export function createMessages(
       edit(messageId, content, attachmentSourceId),
     /** Verified owner edit. Empty text removes the message, as in the composer.
      * As a guest it signs only once `profiles.owner` names the viewer; an
-     * earlier call fails delivery as read-only, and `retry(id)` resends it. */
+     * earlier call fails delivery as read-only, and `retry(id)` resends it.
+     * A function is evaluated after verification, so it can rebase on the
+     * message as it is when the edit is enqueued. */
     async editOwnedAgent(
       messageId: string,
-      content: string,
-      attachmentSourceId: string,
+      draft: string | (() => { content: string; attachmentSourceId: string }),
+      attachmentSourceId = "",
     ) {
       const original = find(messageId);
       if (!original || !viewer || !profiles)
@@ -735,8 +744,12 @@ export function createMessages(
       )
         throw new Error("Only an agent's verified owner can edit its messages");
       const authorization = { agentId: author, ownerId: viewer };
+      const { content, attachmentSourceId: source } =
+        typeof draft === "function"
+          ? draft()
+          : { content: draft, attachmentSourceId };
       return content.trim()
-        ? edit(messageId, content, attachmentSourceId, authorization)
+        ? edit(messageId, content, source, authorization)
         : remove([messageId], authorization);
     },
     react(messageId: string, content: string, emoji?: CustomEmoji) {

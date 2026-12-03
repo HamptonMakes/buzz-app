@@ -143,6 +143,8 @@ export type ChannelMessage = Readonly<{
   content: string;
   /** Unprojected current body when attachment presentation removed Markdown. */
   sourceContent?: string;
+  /** Original signed presentation hint; never inferred from prose or changed by text edits. */
+  treatment?: string;
   /** Unverified forwarded copy; the ordinary content remains readable on older clients. */
   forward?: Readonly<{ snapshot: ForwardSnapshot; note: string }>;
   /** Original kind 40002, regardless of edits; self-declared display evidence, not authority. */
@@ -161,6 +163,9 @@ export type ChannelMessage = Readonly<{
     notice?: string;
     verified: boolean;
   }>;
+  /** Signed `thread-title` tag on a top-level message: the signer's claim
+   * that it is only its thread's title. Display metadata, not authority. */
+  threadTitle?: true;
   /** Signed `buzz:request` tag: the agent's claim of the triggering message
    * this update belongs to, separate from its flattened reply link. */
   request?: string;
@@ -195,7 +200,12 @@ export type ChannelMessage = Readonly<{
   /** Signed two-field mention tags bind display only; never notification recipients. */
   mentionReferences?: readonly string[];
   /** Frozen display labels inside a forwarded copy; never notification intent. */
-  mentionLabels?: readonly { id: string; names: readonly string[] }[];
+  mentionLabels?: readonly {
+    id: string;
+    names: readonly string[];
+    /** Their verified username, which outranks a namesake's other names. */
+    handle?: string | undefined;
+  }[];
   /** Authorized edit supplying current imeta; absent when sourced from the original. */
   attachmentSourceId?: string;
   attachments: readonly Attachment[];
@@ -236,6 +246,8 @@ export type ChannelList = Readonly<{
   rosterAsOf?: number;
   /** Initial Recent ordering observation, independent of roster/access readiness. */
   activityStatus?: "idle" | "loading" | "ready" | "error" | "unavailable";
+  /** The activity failure is relay recovery's to retry, not the sidebar's. */
+  activityTransient?: true;
   channels: readonly ChannelSummary[];
   error?: string;
 }>;

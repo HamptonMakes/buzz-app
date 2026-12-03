@@ -15,6 +15,8 @@ export type OutgoingMessage = Readonly<{
   threadRootId?: string;
   parentId?: string;
   text: string;
+  /** Advisory signed display metadata; the body is always readable without it. */
+  treatment?: string;
   /** Who it notifies; people sent as references are in `references`. */
   recipients: readonly string[];
   references: readonly string[];
@@ -84,6 +86,7 @@ export async function publishOutgoing(
           message.references,
           message.picks,
           message.mediaTarget,
+          ...(message.treatment ? [message.treatment] : []),
         )
       : session.messages.send(
           message.channelId,
@@ -93,6 +96,7 @@ export async function publishOutgoing(
           undefined,
           message.references,
           message.picks,
+          ...(message.treatment ? [message.treatment] : []),
         );
   return tokens.length ? signMessageTokens(tokens, publish) : publish();
 }

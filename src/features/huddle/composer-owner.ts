@@ -1,3 +1,4 @@
+import { treatmentTags } from "../relay/message-treatment";
 import { resolveForward } from "../messages/resolve-forward";
 import { viewerMember } from "../relay/membership";
 import { communityFromScope, relayGifRequests } from "../relay/gifs";
@@ -238,6 +239,7 @@ export function createHuddleComposerOwner(
           (!text.trim() && !attachments.length && !request.args.forward)
         )
           throw new Error("Invalid Huddle message.");
+        treatmentTags(request.args.treatment);
         const scope = session.scope;
         const key = `draft:${room}`;
         const cursor = retirementCursor ?? draftRetirementCursor(scope, key);
@@ -319,6 +321,7 @@ export function createHuddleComposerOwner(
               undefined,
               references,
               picks,
+              ...(request.args.treatment ? [request.args.treatment] : []),
             );
         // Admission owns the persisted draft too: closing the child before its
         // acknowledgement must not restore a message already in the main
