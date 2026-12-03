@@ -191,6 +191,19 @@ test("sending /me signs readable tagged text and renders an action in its thread
         "Alex Morgan hides the cover sheet",
       );
       await expect(nextAction.getByText(clock, { exact: true })).toHaveCount(0);
+      await draft.fill(" /me stays literal");
+      await draft.press("Enter");
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            window.messagesFixture.report.publications.some(
+              (event) =>
+                event.content === "/me stays literal" &&
+                !event.tags.some(([key]) => key === "treatment"),
+            ),
+          ),
+        )
+        .toBe(true);
     },
     "",
     "narrated-actions",

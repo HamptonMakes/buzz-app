@@ -3837,7 +3837,7 @@ function Composer({
       }
       const authored = composerMarkdown(captured);
       const expanded =
-        !captured.forward && session.viewer
+        !captured.forward && captured.text.startsWith("/") && session.viewer
           ? expandComposerCommand(extensions?.commands, authored, {
               pubkey: session.viewer,
               name:
