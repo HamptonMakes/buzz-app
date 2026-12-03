@@ -1,3 +1,4 @@
+import type { ConversationExtensions } from "../conversation/contracts";
 import { SEARCH_DEBOUNCE_MS } from "../../shared/search-debounce";
 import type { ConversationHostServices } from "../conversation/ConversationHost";
 // @vitest-environment jsdom
@@ -106,7 +107,10 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
-function setup({ archived = [] as string[] } = {}) {
+function setup({
+  archived = [] as string[],
+  extensions = undefined as ConversationExtensions | undefined,
+} = {}) {
   const empty: never[] = [];
   const emoji = { status: "ready", entries: empty };
   const profiles = new Map();
@@ -256,6 +260,7 @@ function setup({ archived = [] as string[] } = {}) {
     starred?: boolean,
   ) => (
     <NewMessage
+      extensions={extensions}
       intent={
         to === undefined
           ? undefined
@@ -329,6 +334,36 @@ function setup({ archived = [] as string[] } = {}) {
 const recipient = () =>
   screen.getByRole("combobox", { name: "Message recipients" });
 const send = () => screen.getByRole("button", { name: "Send message" });
+
+it("expands a command before delivering a new DM's first message", async () => {
+  const empty: never[] = [];
+  const commands = [
+    {
+      id: "me",
+      command: "me",
+      key: "example/me",
+      pluginId: "example",
+      revision: "1",
+      expand: () => ({ text: "Alex waves", treatment: "action" }),
+    },
+  ];
+  const t = setup({
+    extensions: {
+      tools: { snapshot: () => empty, subscribe: () => () => {} },
+      inline: { snapshot: () => empty, subscribe: () => () => {} },
+      commands: { snapshot: () => commands, subscribe: () => () => {} },
+    },
+  });
+  const person = people[0];
+  assert(person);
+  t.mount(undefined, person.pubkey, 1);
+  await waitFor(() => expect(screen.getByRole("textbox")).toBeEnabled());
+  await t.user.type(screen.getByRole("textbox"), "/me waves");
+  await t.user.click(send());
+  await waitFor(() => expect(t.messages.send).toHaveBeenCalledOnce());
+  expect(t.messages.send.mock.calls[0]?.[1]).toBe("Alex waves");
+  expect(t.messages.send.mock.calls[0]?.[7]).toBe("action");
+});
 
 it("finds a hosted agent by its owned name and sends without local custody", async () => {
   const t = setup();

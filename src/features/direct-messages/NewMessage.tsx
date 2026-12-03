@@ -1,3 +1,4 @@
+import type { ComposedMessage } from "../messages/composer-command";
 import { hostComposerProvenance } from "../messages/mention-draft";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
@@ -508,8 +509,9 @@ export function NewMessage({
     draft: MentionDraft,
     files?: AttachmentDraft,
     explicitRecipientIds?: readonly string[],
+    message?: ComposedMessage,
   ) {
-    const content = composerMarkdown(draft);
+    const content = message?.text ?? composerMarkdown(draft);
     if (
       attempt.current ||
       !ready ||
@@ -607,6 +609,8 @@ export function NewMessage({
                 }),
               },
               tagged.filter((key) => !members.has(key)),
+              ...(message?.treatment ? [{}] : []),
+              ...(message?.treatment ? [message.treatment] : []),
             ),
         );
         current = {
@@ -841,7 +845,8 @@ export function NewMessage({
               _draftPicks,
               _revision,
               explicitRecipientIds,
-            ) => void send(draft, files, explicitRecipientIds),
+              message,
+            ) => void send(draft, files, explicitRecipientIds, message),
           }}
         />
       </DraftMentionRoster.Provider>

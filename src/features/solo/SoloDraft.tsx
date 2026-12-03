@@ -1,3 +1,4 @@
+import type { ComposedMessage } from "../messages/composer-command";
 import { hostComposerProvenance } from "../messages/mention-draft";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { linkedDraftKey, readLinkedChat, type LinkedChat } from "./linked-chat";
@@ -389,8 +390,9 @@ export function SoloDraft({
     draftPicks?: DraftPicks,
     draftPicksRevision?: string | null,
     explicitRecipientIds?: readonly string[],
+    message?: ComposedMessage,
   ) {
-    const text = composerMarkdown(draft);
+    const text = message?.text ?? composerMarkdown(draft);
     if (submitting.current || !text.trim() || !available) return;
     submitting.current = true;
     setBusy(true);
@@ -629,7 +631,9 @@ export function SoloDraft({
             session,
             explicitRecipientIds?.filter((id) => recipients.includes(id)),
             () =>
-              references.length || Object.keys(firstPicks).length
+              references.length ||
+              Object.keys(firstPicks).length ||
+              message?.treatment
                 ? session.messages.send(
                     channelId,
                     text,
@@ -638,6 +642,7 @@ export function SoloDraft({
                     undefined,
                     references,
                     firstPicks,
+                    ...(message?.treatment ? [message.treatment] : []),
                   )
                 : session.messages.send(
                     channelId,
@@ -959,6 +964,7 @@ export function SoloDraft({
             draftPicks,
             revision,
             explicitRecipientIds,
+            message,
           ) => {
             void start(
               draft,
@@ -968,6 +974,7 @@ export function SoloDraft({
               draftPicks,
               revision,
               explicitRecipientIds,
+              message,
             );
           },
         }}

@@ -4,12 +4,15 @@ import type {
 } from "../conversation/contracts";
 import { treatmentTags } from "../relay/message-treatment";
 
+/** The readable body and optional signed display treatment of a composed message. */
+export type ComposedMessage = Readonly<{ text: string; treatment?: string }>;
+
 /** Expand once, in contribution-key order; never reinterpret non-leading prose. */
 export function expandComposerCommand(
   commands: ContributionReader<ComposerCommand> | undefined,
   text: string,
   author: Readonly<{ pubkey: string; name: string }>,
-): Readonly<{ text: string; treatment?: string }> {
+): ComposedMessage {
   const command = /^\/([a-z][a-z0-9-]*)(?: |$)/.exec(text)?.[1];
   if (!command) return { text };
   const entry = [...(commands?.snapshot() ?? [])]

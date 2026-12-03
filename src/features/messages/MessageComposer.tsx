@@ -1,4 +1,7 @@
-import { expandComposerCommand } from "./composer-command";
+import {
+  expandComposerCommand,
+  type ComposedMessage,
+} from "./composer-command";
 import { formatPublicKey } from "../../shared/identity/public-key";
 import { createPortal } from "react-dom";
 import { ForwardDisclosure } from "./ForwardDisclosure";
@@ -463,6 +466,8 @@ export type MessageComposerProps = {
       draftPicks?: DraftPicks,
       draftPicksRevision?: string | null,
       explicitRecipientIds?: readonly string[],
+      /** Expanded text is separate from the restorable authored draft. */
+      message?: ComposedMessage,
     ) => void;
   };
 };
@@ -3717,6 +3722,19 @@ function Composer({
         throw new Error(
           "Only your available agents can be mentioned in Solo chats. Remove the unavailable recipient and retry.",
         );
+      const authored = composerMarkdown(captured);
+      const expanded =
+        !captured.forward && captured.text.startsWith("/") && session.viewer
+          ? expandComposerCommand(extensions?.commands, authored, {
+              pubkey: session.viewer,
+              name:
+                session.profiles.snapshot().get(session.viewer)?.name ||
+                formatPublicKey(session.viewer) ||
+                session.viewer,
+            })
+          : { text: authored };
+      const transformed =
+        expanded.text !== authored || expanded.treatment !== undefined;
       if (submission) {
         // SoloDraft filters the captured choices against its final recipient set.
         submission.submit(
@@ -3726,7 +3744,8 @@ function Composer({
           ownSoloConversation ? capturedRunPicks : undefined,
           ownSoloConversation ? capturedPicks : undefined,
           ownSoloConversation ? capturedPicksRevision : undefined,
-          ...(explicit ? [explicit] : []),
+          ...(explicit || transformed ? [explicit] : []),
+          ...(transformed ? [expanded] : []),
         );
         return;
       }
@@ -3835,17 +3854,6 @@ function Composer({
         reportConflict();
         return;
       }
-      const authored = composerMarkdown(captured);
-      const expanded =
-        !captured.forward && captured.text.startsWith("/") && session.viewer
-          ? expandComposerCommand(extensions?.commands, authored, {
-              pubkey: session.viewer,
-              name:
-                session.profiles.snapshot().get(session.viewer)?.name ||
-                formatPublicKey(session.viewer) ||
-                session.viewer,
-            })
-          : { text: authored };
       const treatment = expanded.treatment;
       const content =
         threadRootId && mediaTimeSeconds !== undefined

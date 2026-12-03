@@ -298,6 +298,37 @@ function setup(available = true) {
   } as unknown as RelaySession;
   return { session, channelWrites, messages };
 }
+it("expands a command before delivering a new Solo chat's first message", async () => {
+  const t = setup();
+  const commands = [
+    {
+      id: "me",
+      command: "me",
+      key: "example/me",
+      pluginId: "example",
+      revision: "1",
+      expand: () => ({ text: "Alex waves", treatment: "action" }),
+    },
+  ];
+  render(
+    <SoloDraft
+      session={t.session}
+      scope="test"
+      onStarted={vi.fn()}
+      extensions={{
+        ...withPill,
+        commands: { snapshot: () => commands, subscribe: () => () => {} },
+      }}
+    />,
+  );
+  await waitFor(() => expect(sendingTo("Member agent")).toBeInTheDocument());
+  await userEvent.type(screen.getByRole("textbox"), "/me waves");
+  await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(t.messages.send).toHaveBeenCalledOnce());
+  expect(t.messages.send.mock.calls[0]?.[1]).toBe("Alex waves");
+  expect(t.messages.send.mock.calls[0]?.[7]).toBe("action");
+});
+
 it("uses restored explicit mentions, not a separate picker", async () => {
   const test = setup(),
     onStarted = vi.fn(),
